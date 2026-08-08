@@ -336,6 +336,12 @@ def _browser_app_launch_args(url: str, *, width: int, height: int) -> list[str]:
         "--window-position=0,0",
         "--force-device-scale-factor=1",
     ]
+    # Chrome refuses to start as root on Linux unless its sandbox is disabled.
+    # CCCC is commonly deployed as a system service on headless servers, so
+    # apply this flag only for the root execution case instead of weakening
+    # sandboxing for normal users.
+    if sys.platform.startswith("linux") and hasattr(os, "geteuid") and os.geteuid() == 0:
+        args.insert(0, "--no-sandbox")
     target = str(url or "").strip()
     if target:
         args.append(f"--app={target}")
