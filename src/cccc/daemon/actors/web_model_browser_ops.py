@@ -67,6 +67,36 @@ def handle_web_model_browser_info(args: Dict[str, Any]) -> DaemonResponse:
     return DaemonResponse(ok=True, result={"group_id": gid, "actor_id": aid, "browser_surface": surface})
 
 
+def handle_web_model_conversation_info(args: Dict[str, Any]) -> DaemonResponse:
+    checked = _validate_web_model_actor(args.get("group_id"), args.get("actor_id"))
+    if isinstance(checked, DaemonResponse):
+        return checked
+    gid, aid = checked
+    try:
+        conversation = web_model_browser_session.get_web_model_chatgpt_conversation_state(
+            group_id=gid,
+            actor_id=aid,
+        )
+    except Exception as exc:
+        return _error("web_model_conversation_info_failed", str(exc))
+    return DaemonResponse(ok=True, result={"group_id": gid, "actor_id": aid, "conversation": conversation})
+
+
+def handle_web_model_conversation_new(args: Dict[str, Any]) -> DaemonResponse:
+    checked = _validate_web_model_actor(args.get("group_id"), args.get("actor_id"))
+    if isinstance(checked, DaemonResponse):
+        return checked
+    gid, aid = checked
+    try:
+        conversation = web_model_browser_session.prepare_web_model_chatgpt_new_conversation(
+            group_id=gid,
+            actor_id=aid,
+        )
+    except Exception as exc:
+        return _error("web_model_conversation_new_failed", str(exc))
+    return DaemonResponse(ok=True, result={"group_id": gid, "actor_id": aid, "conversation": conversation})
+
+
 def handle_web_model_browser_close(args: Dict[str, Any]) -> DaemonResponse:
     checked = _validate_web_model_actor(args.get("group_id"), args.get("actor_id"), allow_global_setup=True)
     if isinstance(checked, DaemonResponse):
@@ -84,6 +114,10 @@ def try_handle_web_model_browser_op(op: str, args: Dict[str, Any]) -> Optional[D
         return handle_web_model_browser_open(args)
     if op == "web_model_browser_info":
         return handle_web_model_browser_info(args)
+    if op == "web_model_conversation_info":
+        return handle_web_model_conversation_info(args)
+    if op == "web_model_conversation_new":
+        return handle_web_model_conversation_new(args)
     if op == "web_model_browser_close":
         return handle_web_model_browser_close(args)
     return None

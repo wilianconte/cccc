@@ -7,6 +7,16 @@ from unittest.mock import patch
 
 
 class TestCliMain(unittest.TestCase):
+    def test_runtime_web_model_conversation_commands(self) -> None:
+        cli_main = importlib.import_module("cccc.cli.main")
+        parser = cli_main.build_parser()
+        status = parser.parse_args(["runtime", "web-model", "status", "--group", "g_test", "--actor", "worker"])
+        self.assertEqual(status.web_model_action, "status")
+        self.assertEqual(status.group, "g_test")
+        self.assertEqual(status.actor_id, "worker")
+        new_chat = parser.parse_args(["runtime", "web-model", "new-chat", "--actor", "worker"])
+        self.assertEqual(new_chat.web_model_action, "new-chat")
+
     def test_parser_accepts_copilot_runtime_for_primary_runtime_commands(self) -> None:
         cli_main = importlib.import_module("cccc.cli.main")
 

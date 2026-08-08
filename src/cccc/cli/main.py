@@ -437,6 +437,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_runtime_hermes_mcp_test.add_argument("--actor-id", default="hermes-probe", help="CCCC_ACTOR_ID for test subprocess")
     p_runtime_hermes_mcp_test.set_defaults(func=cmd_runtime_hermes)
 
+    p_runtime_web_model = runtime_sub.add_parser("web-model", help="ChatGPT Web conversation operations")
+    runtime_web_model_sub = p_runtime_web_model.add_subparsers(dest="web_model_action", required=True)
+    for action, help_text in (
+        ("status", "Show the durable conversation binding state"),
+        ("new-chat", "Arm the next delivery to bind a fresh conversation"),
+    ):
+        parser = runtime_web_model_sub.add_parser(action, help=help_text)
+        parser.add_argument("--group", default="", help="Target group_id (default: active group)")
+        parser.add_argument("--actor", dest="actor_id", required=True, help="Target web_model actor_id")
+        parser.set_defaults(func=cmd_runtime_web_model)
+
     p_space = sub.add_parser("space", help="Manage Group Space provider-backed shared memory")
     space_sub = p_space.add_subparsers(dest="action", required=True)
 

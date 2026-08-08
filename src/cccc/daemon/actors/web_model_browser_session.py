@@ -135,6 +135,49 @@ def _open_url_for_actor(group_id: str, actor_id: str) -> str:
     return CHATGPT_URL
 
 
+def get_web_model_chatgpt_conversation_state(*, group_id: str, actor_id: str) -> dict[str, Any]:
+    """Return the durable conversation binding state without inspecting page content."""
+    state = read_chatgpt_browser_state(group_id, actor_id)
+    conversation_url = _conversation_url_from_tab(state.get("conversation_url"))
+    return {
+        "has_bound_conversation": bool(conversation_url),
+        "pending_new_chat_bind": bool(state.get("pending_new_chat_bind")),
+        "pending_new_chat_bind_started_at": str(state.get("pending_new_chat_bind_started_at") or ""),
+        "new_chat_bound_at": str(state.get("new_chat_bound_at") or ""),
+        "target_saved_at": str(state.get("target_saved_at") or ""),
+        "last_error": str(state.get("last_error") or ""),
+    }
+
+
+def prepare_web_model_chatgpt_new_conversation(*, group_id: str, actor_id: str) -> dict[str, Any]:
+    """Arm the next browser delivery to create and bind a fresh ChatGPT conversation."""
+    saved_at = utc_now_iso()
+    record_chatgpt_browser_state(
+        group_id,
+        actor_id,
+        {
+            "conversation_url": "",
+            "pending_new_chat_bind": True,
+            "pending_new_chat_url": CHATGPT_URL,
+            "pending_new_chat_bind_started_at": saved_at,
+            "pending_new_chat_submitted": False,
+            "pending_new_chat_submitted_at": "",
+            "pending_new_chat_delivery_id": "",
+            "pending_new_chat_last_turn_id": "",
+            "pending_new_chat_last_event_ids": [],
+            "pending_new_chat_last_tab_url": "",
+            "new_chat_bound_at": "",
+            "target_saved_at": saved_at,
+            "bootstrap_seed_delivered_at": "",
+            "bootstrap_seed_version": "",
+            "bootstrap_seed_digest": "",
+            "bootstrap_seed_conversation_url": "",
+            "last_error": "",
+        },
+    )
+    return get_web_model_chatgpt_conversation_state(group_id=group_id, actor_id=actor_id)
+
+
 def _same_path(left: str | Path, right: str | Path) -> bool:
     try:
         return Path(left).expanduser().resolve() == Path(right).expanduser().resolve()

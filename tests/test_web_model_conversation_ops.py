@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+import unittest
+from unittest.mock import patch
+
+from cccc.daemon.actors import web_model_browser_ops, web_model_browser_session
+
+
+class WebModelConversationOpsTests(unittest.TestCase):
+    def test_prepare_new_conversation_clears_old_binding_and_arms_delivery(self) -> None:
+        captured: dict[str, object] = {}
+
+        def record(_group_id: str, _actor_id: str, update: dict[str, object]) -> None:
+            captured.update(update)
+
+        with (
+            patch.object(web_model_browser_session, "record_chatgpt_browser_state", side_effect=record),
+            patch.object(web_model_browser_session, "read_chatgpt_browser_state", side_effect=lambda *_: captured),
+        ):
+            state = web_model_browser_session.prepare_web_model_chatgpt_new_conversation(
+                group_id="g_test",
+                actor_id="worker",
+            )
+
+        self.assertEqual(captured["conversation_url"], "")
+        self.assertEqual(captured["pending_new_chat_bind"], True)
+        self.assertEqual(captured["pending_new_chat_url"], web_model_browser_session.CHATGPT_URL)
+        self.assertTrue(captured["pending_new_chat_bind_started_at"])
+        self.assertEqual(state["has_bound_conversation"], False)
+        self.assertEqual(state["pending_new_chat_bind"], True)
+
+    def test_conversation_info_returns_durable_binding_state(self) -> None:
+        expected = {
+            "has_bound_conversation": True,
+            "pending_new_chat_bind": False,
+            "last_error": "",
+        }
+        with (
+            patch.object(web_model_browser_ops, "_validate_web_model_actor", return_value=("g_test", "worker")),
+            patch.object(
+                web_model_browser_ops.web_model_browser_session,
+                "get_web_model_chatgpt_conversation_state",
+                return_value=expected,
+            ),
+        ):
+            response = web_model_browser_ops.handle_web_model_conversation_info(
+                {"group_id": "g_test", "actor_id": "worker"}
+            )
+        self.assertTrue(response.ok)
+        self.assertEqual(response.result["conversation"], expected)
+
+    def test_new_conversation_is_armed_by_daemon_operation(self) -> None:
+        expected = {
+            "has_bound_conversation": False,
+            "pending_new_chat_bind": True,
+            "last_error": "",
+        }
+        with (
+            patch.object(web_model_browser_ops, "_validate_web_model_actor", return_value=("g_test", "worker")),
+            patch.object(
+                web_model_browser_ops.web_model_browser_session,
+                "prepare_web_model_chatgpt_new_conversation",
+                return_value=expected,
+            ) as prepare,
+        ):
+            response = web_model_browser_ops.try_handle_web_model_browser_op(
+                "web_model_conversation_new",
+                {"group_id": "g_test", "actor_id": "worker"},
+            )
+        self.assertIsNotNone(response)
+        self.assertTrue(response.ok)
+        self.assertEqual(response.result["conversation"], expected)
+        prepare.assert_called_once_with(group_id="g_test", actor_id="worker")
+
+
+if __name__ == "__main__":
+    unittest.main()

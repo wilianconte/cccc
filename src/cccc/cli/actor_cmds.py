@@ -15,6 +15,7 @@ __all__ = [
     "cmd_actor_secrets",
     "cmd_runtime_list",
     "cmd_runtime_hermes",
+    "cmd_runtime_web_model",
 ]
 
 def cmd_actor_list(args: argparse.Namespace) -> int:
@@ -476,3 +477,20 @@ def cmd_runtime_hermes(args: argparse.Namespace) -> int:
         return 0 if result.get("ok") else 2
     _print_json({"ok": False, "error": {"code": "invalid_action", "message": f"unknown Hermes runtime action: {action}"}})
     return 2
+
+
+def cmd_runtime_web_model(args: argparse.Namespace) -> int:
+    """Inspect or arm the durable ChatGPT Web conversation binding."""
+    group_id = _resolve_group_id(getattr(args, "group", ""))
+    actor_id = str(getattr(args, "actor_id", "") or "").strip()
+    if not group_id:
+        _print_json({"ok": False, "error": {"code": "missing_group_id", "message": "missing group_id (no active group?)"}})
+        return 2
+    if not actor_id:
+        _print_json({"ok": False, "error": {"code": "missing_actor_id", "message": "missing actor_id"}})
+        return 2
+    action = str(getattr(args, "web_model_action", "") or "").strip()
+    op = "web_model_conversation_info" if action == "status" else "web_model_conversation_new"
+    resp = call_daemon({"op": op, "args": {"group_id": group_id, "actor_id": actor_id}})
+    _print_json(resp)
+    return 0 if resp.get("ok") else 2
