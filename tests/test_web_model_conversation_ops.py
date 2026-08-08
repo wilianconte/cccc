@@ -20,11 +20,13 @@ class WebModelConversationOpsTests(unittest.TestCase):
             state = web_model_browser_session.prepare_web_model_chatgpt_new_conversation(
                 group_id="g_test",
                 actor_id="worker",
+                project_url="https://chatgpt.com/g/g-p-test/project",
             )
 
         self.assertEqual(captured["conversation_url"], "")
         self.assertEqual(captured["pending_new_chat_bind"], True)
-        self.assertEqual(captured["pending_new_chat_url"], web_model_browser_session.CHATGPT_URL)
+        self.assertEqual(captured["pending_new_chat_url"], "https://chatgpt.com/g/g-p-test/project")
+        self.assertEqual(captured["project_url"], "https://chatgpt.com/g/g-p-test/project")
         self.assertTrue(captured["pending_new_chat_bind_started_at"])
         self.assertEqual(state["has_bound_conversation"], False)
         self.assertEqual(state["pending_new_chat_bind"], True)
@@ -65,12 +67,30 @@ class WebModelConversationOpsTests(unittest.TestCase):
         ):
             response = web_model_browser_ops.try_handle_web_model_browser_op(
                 "web_model_conversation_new",
-                {"group_id": "g_test", "actor_id": "worker"},
+                {
+                    "group_id": "g_test",
+                    "actor_id": "worker",
+                    "project_url": "https://chatgpt.com/g/g-p-test/project",
+                },
             )
         self.assertIsNotNone(response)
         self.assertTrue(response.ok)
         self.assertEqual(response.result["conversation"], expected)
-        prepare.assert_called_once_with(group_id="g_test", actor_id="worker")
+        prepare.assert_called_once_with(
+            group_id="g_test",
+            actor_id="worker",
+            project_url="https://chatgpt.com/g/g-p-test/project",
+        )
+
+    def test_new_conversation_refuses_root_fallback_without_project(self) -> None:
+        with (
+            patch.object(web_model_browser_session, "read_chatgpt_browser_state", return_value={}),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "chatgpt_project_required"):
+                web_model_browser_session.prepare_web_model_chatgpt_new_conversation(
+                    group_id="g_test",
+                    actor_id="worker",
+                )
 
 
 if __name__ == "__main__":

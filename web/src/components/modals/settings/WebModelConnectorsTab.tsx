@@ -5,6 +5,7 @@ import type { Actor, GroupMeta, RemoteAccessState } from "../../../types";
 import * as api from "../../../services/api";
 import { copyTextToClipboard } from "../../../utils/copy";
 import {
+  chatGptProjectUrl,
   defaultTargetDraftFromSession,
   isChatGptConversationUrl,
   liveBrowserConversationUrlFromSession,
@@ -347,7 +348,10 @@ export default function WebModelConnectorsTab({
   });
   const targetDraftDirty = !targetDraftMatchesSavedTarget;
   const targetDraftError =
-    targetDraftMode === "existing" && targetDraftDirty && !isChatGptConversationUrl(targetDraftUrl)
+    targetDraftDirty && (
+      (targetDraftMode === "existing" && !isChatGptConversationUrl(targetDraftUrl)) ||
+      (targetDraftMode === "new" && !chatGptProjectUrl(targetDraftUrl))
+    )
       ? wm("target.urlInvalid")
       : "";
   const targetUseCurrentAvailable = Boolean(
@@ -886,7 +890,7 @@ export default function WebModelConnectorsTab({
 
   const bindConversation = async (
     conversationUrl = "",
-    options?: { newChat?: boolean; notice?: string },
+    options?: { newChat?: boolean; projectUrl?: string; notice?: string },
   ) => {
     if (!groupId || !actorId) return;
     setBrowserBusy(true);
@@ -898,6 +902,7 @@ export default function WebModelConnectorsTab({
         groupId: gid,
         actorId: aid,
         conversationUrl,
+        projectUrl: options?.projectUrl,
         newChat: Boolean(options?.newChat),
       });
       if (resp.ok) {
@@ -929,8 +934,9 @@ export default function WebModelConnectorsTab({
   const saveDeliveryTarget = async () => {
     if (targetSaveDisabled) return;
     if (targetDraftMode === "new") {
-      await bindConversation("https://chatgpt.com/", {
+      await bindConversation("", {
         newChat: true,
+        projectUrl: chatGptProjectUrl(targetDraftUrl),
         notice: wm("notices.targetSavedNewChat"),
       });
       return;
@@ -1461,6 +1467,22 @@ export default function WebModelConnectorsTab({
                         </span>
                       </span>
                     </label>
+                    {targetDraftMode === "new" ? (
+                      <div className="ml-6 space-y-2 border-l border-[var(--glass-border-subtle)] pl-3">
+                        <label className="block">
+                          <span className={labelClass(isDark)}>ChatGPT project URL</span>
+                          <input
+                            value={conversationUrlDraft}
+                            onChange={(event) => {
+                              setConversationUrlDraft(event.target.value);
+                              setTargetDraftTouched(true);
+                            }}
+                            placeholder="https://chatgpt.com/g/g-p-.../project"
+                            className={`${inputClass(isDark)} mt-1`}
+                          />
+                        </label>
+                      </div>
+                    ) : null}
                   </fieldset>
                   {targetDraftError ? (
                     <div className="mt-2 text-xs leading-5 text-amber-700 dark:text-amber-300">

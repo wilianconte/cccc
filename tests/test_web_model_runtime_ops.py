@@ -1454,7 +1454,7 @@ class TestWebModelRuntimeOps(unittest.TestCase):
                 "peer1",
                 {
                     "pending_new_chat_bind": True,
-                    "pending_new_chat_url": "https://chatgpt.com/",
+                    "pending_new_chat_url": "https://chatgpt.com/g/g-p-test/project",
                 },
             )
             event = append_event(
@@ -1472,8 +1472,8 @@ class TestWebModelRuntimeOps(unittest.TestCase):
                 calls.append(dict(kwargs))
                 return self._projected_submit_result(
                     delivery_id="delivery-new-chat",
-                    tab_url="https://chatgpt.com/c/new-chat",
-                    conversation_url="https://chatgpt.com/c/new-chat",
+                    tab_url="https://chatgpt.com/g/g-p-test/c/new-chat",
+                    conversation_url="https://chatgpt.com/g/g-p-test/c/new-chat",
                 )
 
             with patch(
@@ -1485,14 +1485,14 @@ class TestWebModelRuntimeOps(unittest.TestCase):
             self.assertTrue(result.get("ok"), result)
             self.assertEqual(result.get("status"), "submitted")
             self.assertEqual(get_cursor(group, "peer1")[0], event["id"])
-            self.assertEqual(calls[0].get("target_url"), "https://chatgpt.com/")
+            self.assertEqual(calls[0].get("target_url"), "https://chatgpt.com/g/g-p-test/project")
             self.assertEqual(calls[0].get("auto_bind_new_chat"), True)
             self.assertIn("Session bootstrap for this browser chat", str(calls[0].get("prompt") or ""))
             state = read_chatgpt_browser_state(group.group_id, "peer1")
-            self.assertEqual(state.get("conversation_url"), "https://chatgpt.com/c/new-chat")
+            self.assertEqual(state.get("conversation_url"), "https://chatgpt.com/g/g-p-test/c/new-chat")
             self.assertEqual(state.get("pending_new_chat_bind"), False)
             self.assertEqual(state.get("pending_new_chat_url"), "")
-            self.assertEqual(state.get("bootstrap_seed_conversation_url"), "https://chatgpt.com/c/new-chat")
+            self.assertEqual(state.get("bootstrap_seed_conversation_url"), "https://chatgpt.com/g/g-p-test/c/new-chat")
         finally:
             if old_mode is None:
                 os.environ.pop("CCCC_WEB_MODEL_DELIVERY_MODE", None)
@@ -1515,7 +1515,7 @@ class TestWebModelRuntimeOps(unittest.TestCase):
                 "peer1",
                 {
                     "pending_new_chat_bind": True,
-                    "pending_new_chat_url": "https://chatgpt.com/",
+                    "pending_new_chat_url": "https://chatgpt.com/g/g-p-test/project",
                 },
             )
             event = append_event(
@@ -1563,7 +1563,7 @@ class TestWebModelRuntimeOps(unittest.TestCase):
             self.assertTrue(str(state.get("bootstrap_seed_delivered_at") or ""))
             self.assertEqual(state.get("bootstrap_seed_version"), "web-model-bootstrap-normal-system-prompt-v2")
             self.assertTrue(str(state.get("bootstrap_seed_digest") or ""))
-            self.assertEqual(state.get("bootstrap_seed_conversation_url"), "https://chatgpt.com/")
+            self.assertEqual(state.get("bootstrap_seed_conversation_url"), "https://chatgpt.com/g/g-p-test/project")
             submitted = result.get("event") or {}
             data = submitted.get("data") if isinstance(submitted, dict) else {}
             self.assertEqual((data or {}).get("pending_conversation_url"), True)
@@ -1593,7 +1593,7 @@ class TestWebModelRuntimeOps(unittest.TestCase):
                 "peer1",
                 {
                     "pending_new_chat_bind": True,
-                    "pending_new_chat_url": "https://chatgpt.com/",
+                    "pending_new_chat_url": "https://chatgpt.com/g/g-p-test/project",
                 },
             )
             event = append_event(
@@ -1657,7 +1657,7 @@ class TestWebModelRuntimeOps(unittest.TestCase):
                 "peer1",
                 {
                     "pending_new_chat_bind": True,
-                    "pending_new_chat_url": "https://chatgpt.com/",
+                    "pending_new_chat_url": "https://chatgpt.com/g/g-p-test/project",
                 },
             )
             first = append_event(
@@ -1688,12 +1688,12 @@ class TestWebModelRuntimeOps(unittest.TestCase):
             self.assertEqual(first_result.get("status"), "target_chat_binding_pending")
             self.assertEqual(get_cursor(group, "peer1")[0], first["id"])
             first_state = read_chatgpt_browser_state(group.group_id, "peer1")
-            self.assertEqual(first_state.get("bootstrap_seed_conversation_url"), "https://chatgpt.com/")
+            self.assertEqual(first_state.get("bootstrap_seed_conversation_url"), "https://chatgpt.com/g/g-p-test/project")
 
             record_chatgpt_browser_state(
                 group.group_id,
                 "peer1",
-                {"pending_new_chat_last_tab_url": "https://chatgpt.com/c/delayed-chat"},
+                {"pending_new_chat_last_tab_url": "https://chatgpt.com/g/g-p-test/c/delayed-chat"},
             )
             second = append_event(
                 group.ledger_path,
@@ -1709,8 +1709,8 @@ class TestWebModelRuntimeOps(unittest.TestCase):
                 calls.append(dict(kwargs))
                 return self._projected_submit_result(
                     delivery_id="delivery-follow-up",
-                    tab_url="https://chatgpt.com/c/delayed-chat",
-                    conversation_url="https://chatgpt.com/c/delayed-chat",
+                    tab_url="https://chatgpt.com/g/g-p-test/c/delayed-chat",
+                    conversation_url="https://chatgpt.com/g/g-p-test/c/delayed-chat",
                 )
 
             with patch(
@@ -1721,11 +1721,11 @@ class TestWebModelRuntimeOps(unittest.TestCase):
 
             self.assertTrue(second_result.get("ok"), second_result)
             self.assertEqual(get_cursor(group, "peer1")[0], second["id"])
-            self.assertEqual(calls[0].get("target_url"), "https://chatgpt.com/c/delayed-chat")
+            self.assertEqual(calls[0].get("target_url"), "https://chatgpt.com/g/g-p-test/c/delayed-chat")
             self.assertNotIn("Session bootstrap for this browser chat", str(calls[0].get("prompt") or ""))
             state = read_chatgpt_browser_state(group.group_id, "peer1")
-            self.assertEqual(state.get("conversation_url"), "https://chatgpt.com/c/delayed-chat")
-            self.assertEqual(state.get("bootstrap_seed_conversation_url"), "https://chatgpt.com/c/delayed-chat")
+            self.assertEqual(state.get("conversation_url"), "https://chatgpt.com/g/g-p-test/c/delayed-chat")
+            self.assertEqual(state.get("bootstrap_seed_conversation_url"), "https://chatgpt.com/g/g-p-test/c/delayed-chat")
         finally:
             if old_mode is None:
                 os.environ.pop("CCCC_WEB_MODEL_DELIVERY_MODE", None)
@@ -1748,7 +1748,7 @@ class TestWebModelRuntimeOps(unittest.TestCase):
                 "peer1",
                 {
                     "pending_new_chat_bind": True,
-                    "pending_new_chat_url": "https://chatgpt.com/",
+                    "pending_new_chat_url": "https://chatgpt.com/g/g-p-test/project",
                     "pending_new_chat_submitted": True,
                     "pending_new_chat_delivery_id": "delivery-pending",
                 },
@@ -1802,14 +1802,14 @@ class TestWebModelRuntimeOps(unittest.TestCase):
                 "peer1",
                 {
                     "pending_new_chat_bind": True,
-                    "pending_new_chat_url": "https://chatgpt.com/",
+                    "pending_new_chat_url": "https://chatgpt.com/g/g-p-test/project",
                     "pending_new_chat_submitted": True,
                     "pending_new_chat_submitted_at": "2000-01-01T00:00:00Z",
                     "pending_new_chat_delivery_id": "delivery-stale",
                     "bootstrap_seed_delivered_at": "2000-01-01T00:00:01Z",
                     "bootstrap_seed_version": "web-model-bootstrap-normal-system-prompt-v2",
                     "bootstrap_seed_digest": "old",
-                    "bootstrap_seed_conversation_url": "https://chatgpt.com/",
+                    "bootstrap_seed_conversation_url": "https://chatgpt.com/g/g-p-test/project",
                 },
             )
             event = append_event(
@@ -1827,8 +1827,8 @@ class TestWebModelRuntimeOps(unittest.TestCase):
                 calls.append(dict(kwargs))
                 return self._projected_submit_result(
                     delivery_id="delivery-retry",
-                    tab_url="https://chatgpt.com/c/retry-chat",
-                    conversation_url="https://chatgpt.com/c/retry-chat",
+                    tab_url="https://chatgpt.com/g/g-p-test/c/retry-chat",
+                    conversation_url="https://chatgpt.com/g/g-p-test/c/retry-chat",
                 )
 
             with (
@@ -1846,11 +1846,11 @@ class TestWebModelRuntimeOps(unittest.TestCase):
             self.assertTrue(result.get("ok"), result)
             self.assertEqual(result.get("status"), "submitted")
             self.assertEqual(get_cursor(group, "peer1")[0], event["id"])
-            self.assertEqual(calls[0].get("target_url"), "https://chatgpt.com/")
+            self.assertEqual(calls[0].get("target_url"), "https://chatgpt.com/g/g-p-test/project")
             self.assertEqual(calls[0].get("auto_bind_new_chat"), True)
             self.assertIn("Session bootstrap for this browser chat", str(calls[0].get("prompt") or ""))
             state = read_chatgpt_browser_state(group.group_id, "peer1")
-            self.assertEqual(state.get("conversation_url"), "https://chatgpt.com/c/retry-chat")
+            self.assertEqual(state.get("conversation_url"), "https://chatgpt.com/g/g-p-test/c/retry-chat")
             self.assertEqual(state.get("pending_new_chat_bind"), False)
             resolve.assert_called_once_with(group.group_id, "peer1")
         finally:
@@ -1884,7 +1884,7 @@ class TestWebModelRuntimeOps(unittest.TestCase):
                 "peer1",
                 {
                     "pending_new_chat_bind": True,
-                    "pending_new_chat_url": "https://chatgpt.com/",
+                    "pending_new_chat_url": "https://chatgpt.com/g/g-p-test/project",
                     "pending_new_chat_submitted": True,
                     "pending_new_chat_delivery_id": "delivery-pending",
                     "pending_new_chat_last_turn_id": "turn-pending",

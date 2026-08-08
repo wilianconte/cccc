@@ -91,6 +91,7 @@ def handle_web_model_conversation_new(args: Dict[str, Any]) -> DaemonResponse:
         conversation = web_model_browser_session.prepare_web_model_chatgpt_new_conversation(
             group_id=gid,
             actor_id=aid,
+            project_url=str(args.get("project_url") or ""),
         )
     except Exception as exc:
         return _error("web_model_conversation_new_failed", str(exc))

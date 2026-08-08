@@ -96,9 +96,9 @@ Open a GPT-5.x chat, select Developer mode/tools, and enable the CCCC connector.
 
 The delivery target panel separates the saved target from the current browser tab. The current tab is visible for sign-in and inspection only; CCCC does not use it for delivery until you save it as the target.
 
-To use an existing conversation, open it in the embedded browser, choose `Use current browser chat`, then click `Save target`. To start fresh, choose `Start new chat on next delivery`, then click `Save target`; CCCC will deliver the first prompt to ChatGPT and bind the actor once ChatGPT creates the final `/c/...` URL. You can also paste a specific `https://chatgpt.com/c/...` URL and save it.
+To use an existing conversation, open it inside the required ChatGPT project, choose `Use current browser chat`, then click `Save target`. To start fresh, choose `Start new chat on next delivery`, provide the project URL, then click `Save target`; CCCC will deliver the first prompt from that project and bind the actor once ChatGPT creates the final project `/c/...` URL. Root-level `https://chatgpt.com/` fallback is disabled. You can also paste a specific project conversation URL and save it.
 
-Browser delivery never guesses between unrelated ChatGPT tabs. An existing chat is bound by saved URL; a new chat is a saved pending target until the first delivery produces a concrete ChatGPT conversation URL. The diagnostic `last_tab_url` is not a delivery target.
+Browser delivery never guesses between unrelated ChatGPT tabs. An existing chat is bound by saved project URL; a new chat is a saved pending project target until the first delivery produces a concrete conversation URL in the same project. CCCC rejects a resulting chat from another project. The diagnostic `last_tab_url` is not a delivery target.
 
 ### Optional manual check
 
@@ -133,7 +133,7 @@ For remote-MCP pull mode, prompt the model to use CCCC explicitly:
 - **ChatGPT cannot see the CCCC connector**: first use a ChatGPT model/account with Developer mode and the CCCC app enabled. If a GPT Pro chat exposes the connector only when an image is attached, select **GPT Pro (experimental)** in that actor's runtime panel; CCCC still cannot guarantee or control ChatGPT-side MCP availability.
 - **CCCC still says the MCP app is not connected**: after creating the app in ChatGPT, ask the model to call `cccc_bootstrap` once, or refresh the app/tool list in ChatGPT settings.
 - **ChatGPT is signed in but CCCC has not confirmed it**: open the embedded browser in `Settings > Global > ChatGPT Web Model` and use `Check status` if needed.
-- **Messages go to the wrong ChatGPT chat**: open `Settings > Global > ChatGPT Web Model`, check `Saved target`, then choose `Use current browser chat`, `Start new chat on next delivery`, or paste an explicit `chatgpt.com/c/...` URL and click `Save target`.
+- **Messages go to the wrong ChatGPT chat**: open `Settings > Global > ChatGPT Web Model`, check `Saved target` and the required project, then choose `Use current browser chat`, `Start new chat on next delivery`, or paste an explicit project conversation URL and click `Save target`.
 
 ### ChatGPT Browser Delivery
 

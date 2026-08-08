@@ -435,7 +435,7 @@ async fn connector_mcp_uses_its_bound_actor_for_listing_and_calls() {
         Request::post("/api/v1/web-model/connectors")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
-                json!({"group_id":group_id,"actor_id":"web1","provider":"chatgpt"}).to_string(),
+                json!({"group_id":group_id,"actor_id":"web1","provider":"test"}).to_string(),
             ))
             .expect("create connector request"),
     )

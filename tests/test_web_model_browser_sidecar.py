@@ -78,6 +78,26 @@ class TestWebModelBrowserSidecar(unittest.TestCase):
             _conversation_url_from_tab("https://chatgpt.com.evil.test/c/abc123"), ""
         )
 
+    def test_chatgpt_project_url_is_derived_only_from_project_routes(self) -> None:
+        from cccc.ports.web_model_browser_sidecar import (
+            _conversation_belongs_to_project,
+            _project_url_from_tab,
+        )
+
+        project = "https://chatgpt.com/g/g-p-memory/project"
+        conversation = "https://chatgpt.com/g/g-p-memory/c/abc123?model=gpt-5"
+        self.assertEqual(_project_url_from_tab(project), project)
+        self.assertEqual(_project_url_from_tab(conversation), project)
+        self.assertTrue(_conversation_belongs_to_project(conversation, project))
+        self.assertFalse(
+            _conversation_belongs_to_project(
+                "https://chatgpt.com/g/g-p-other/c/abc123", project
+            )
+        )
+        self.assertEqual(_project_url_from_tab("https://chatgpt.com/c/abc123"), "")
+        self.assertEqual(_project_url_from_tab("https://chatgpt.com/"), "")
+        self.assertEqual(_project_url_from_tab("https://evil.test/g/g-p-memory/project"), "")
+
     def test_health_snapshot_treats_pending_bind_as_recoverable_wait(self) -> None:
         from cccc.ports.web_model_browser_sidecar import (
             build_chatgpt_web_model_health_snapshot,
@@ -2122,17 +2142,17 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                 "peer1",
                 {
                     "pending_new_chat_bind": True,
-                    "pending_new_chat_url": "https://chatgpt.com/",
+                    "pending_new_chat_url": "https://chatgpt.com/g/g-p-test/project",
                     "pending_new_chat_bind_started_at": "2026-05-01T00:00:00Z",
                     "pending_new_chat_submitted": True,
                     "pending_new_chat_submitted_at": "2026-05-01T00:00:10Z",
                     "pending_new_chat_delivery_id": "browser:test",
                     "pending_new_chat_last_turn_id": "turn-1",
                     "pending_new_chat_last_event_ids": ["evt-1"],
-                    "last_tab_url": "https://chatgpt.com/c/old-chat",
-                    "pending_new_chat_last_tab_url": "https://chatgpt.com/c/newly-created?model=gpt-5",
+                    "last_tab_url": "https://chatgpt.com/g/g-p-test/c/old-chat",
+                    "pending_new_chat_last_tab_url": "https://chatgpt.com/g/g-p-test/c/newly-created?model=gpt-5",
                     "bootstrap_seed_delivered_at": "2026-05-01T00:00:11Z",
-                    "bootstrap_seed_conversation_url": "https://chatgpt.com/",
+                    "bootstrap_seed_conversation_url": "https://chatgpt.com/g/g-p-test/project",
                 },
             )
 
@@ -2141,14 +2161,14 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
             self.assertTrue(result.get("ok"), result)
             self.assertTrue(result.get("resolved"), result)
             self.assertEqual(
-                result.get("conversation_url"), "https://chatgpt.com/c/newly-created"
+                result.get("conversation_url"), "https://chatgpt.com/g/g-p-test/c/newly-created"
             )
             self.assertEqual(result.get("delivery_id"), "browser:test")
             self.assertEqual(result.get("turn_id"), "turn-1")
             self.assertEqual(result.get("event_ids"), ["evt-1"])
             state = read_chatgpt_browser_state("g-test", "peer1")
             self.assertEqual(
-                state.get("conversation_url"), "https://chatgpt.com/c/newly-created"
+                state.get("conversation_url"), "https://chatgpt.com/g/g-p-test/c/newly-created"
             )
             self.assertEqual(state.get("pending_new_chat_bind"), False)
             self.assertEqual(state.get("pending_new_chat_submitted"), False)
@@ -2159,7 +2179,7 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
             self.assertEqual(state.get("last_event_ids"), ["evt-1"])
             self.assertEqual(
                 state.get("bootstrap_seed_conversation_url"),
-                "https://chatgpt.com/c/newly-created",
+                "https://chatgpt.com/g/g-p-test/c/newly-created",
             )
         finally:
             cleanup()

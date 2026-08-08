@@ -14,8 +14,12 @@ class TestCliMain(unittest.TestCase):
         self.assertEqual(status.web_model_action, "status")
         self.assertEqual(status.group, "g_test")
         self.assertEqual(status.actor_id, "worker")
-        new_chat = parser.parse_args(["runtime", "web-model", "new-chat", "--actor", "worker"])
+        new_chat = parser.parse_args([
+            "runtime", "web-model", "new-chat", "--actor", "worker",
+            "--project-url", "https://chatgpt.com/g/g-p-test/project",
+        ])
         self.assertEqual(new_chat.web_model_action, "new-chat")
+        self.assertEqual(new_chat.project_url, "https://chatgpt.com/g/g-p-test/project")
 
     def test_parser_accepts_copilot_runtime_for_primary_runtime_commands(self) -> None:
         cli_main = importlib.import_module("cccc.cli.main")

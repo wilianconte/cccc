@@ -491,6 +491,9 @@ def cmd_runtime_web_model(args: argparse.Namespace) -> int:
         return 2
     action = str(getattr(args, "web_model_action", "") or "").strip()
     op = "web_model_conversation_info" if action == "status" else "web_model_conversation_new"
-    resp = call_daemon({"op": op, "args": {"group_id": group_id, "actor_id": actor_id}})
+    daemon_args = {"group_id": group_id, "actor_id": actor_id}
+    if action == "new-chat":
+        daemon_args["project_url"] = str(getattr(args, "project_url", "") or "").strip()
+    resp = call_daemon({"op": op, "args": daemon_args})
     _print_json(resp)
     return 0 if resp.get("ok") else 2

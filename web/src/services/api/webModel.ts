@@ -395,6 +395,7 @@ export async function bindCurrentWebModelBrowserConversation(args: {
   groupId: string;
   actorId: string;
   conversationUrl?: string;
+  projectUrl?: string;
   newChat?: boolean;
   clear?: boolean;
 }): Promise<ApiResponse<WebModelBrowserSurfaceResult>> {
@@ -406,6 +407,7 @@ export async function bindCurrentWebModelBrowserConversation(args: {
         group_id: String(args.groupId || "").trim(),
         actor_id: String(args.actorId || "").trim(),
         conversation_url: String(args.conversationUrl || "").trim(),
+        project_url: String(args.projectUrl || "").trim(),
         new_chat: Boolean(args.newChat),
         clear: Boolean(args.clear),
       }),

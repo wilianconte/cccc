@@ -87,6 +87,7 @@ class WebModelBrowserBindRequest(BaseModel):
     group_id: str
     actor_id: str
     conversation_url: str = ""
+    project_url: str = ""
     new_chat: bool = False
     clear: bool = False
 
@@ -773,6 +774,7 @@ def create_routers(ctx: RouteContext) -> list[APIRouter]:
             CHATGPT_URL,
             _conversation_url_from_tab,
             _normalize_chatgpt_url,
+            _project_url_from_tab,
             chatgpt_browser_session_cached_status,
             chatgpt_browser_session_status,
             record_chatgpt_browser_state,
@@ -824,9 +826,25 @@ def create_routers(ctx: RouteContext) -> list[APIRouter]:
         ).strip()
         conversation_url = _conversation_url_from_tab(raw_url)
         pending_url = _normalize_chatgpt_url(raw_url) if raw_url else ""
+        project_url = _project_url_from_tab(req.project_url) or _project_url_from_tab(raw_url)
         if bool(req.new_chat):
             conversation_url = ""
-            pending_url = CHATGPT_URL
+            if str(req.project_url or "").strip() and not _project_url_from_tab(req.project_url):
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "chatgpt_project_url_invalid", "message": "project_url must identify a ChatGPT project", "details": {}},
+                )
+            if not project_url:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "chatgpt_project_required", "message": "new chats require a ChatGPT project; root fallback is disabled", "details": {}},
+                )
+            pending_url = project_url
+        elif conversation_url and not project_url:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "chatgpt_project_required", "message": "bound conversations must belong to a ChatGPT project", "details": {}},
+            )
         if not conversation_url and not pending_url:
             raise HTTPException(
                 status_code=400,
@@ -840,6 +858,7 @@ def create_routers(ctx: RouteContext) -> list[APIRouter]:
             actor_id,
             {
                 "conversation_url": conversation_url,
+                "project_url": project_url,
                 "pending_new_chat_bind": pending_new_chat,
                 "pending_new_chat_url": pending_url if pending_new_chat else "",
                 "pending_new_chat_bind_started_at": saved_at if pending_new_chat else "",

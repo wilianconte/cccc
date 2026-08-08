@@ -19,6 +19,22 @@ export function isChatGptConversationUrl(url?: string): boolean {
   }
 }
 
+export function chatGptProjectUrl(url?: string): string {
+  const raw = String(url || "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:" || parsed.hostname !== "chatgpt.com") return "";
+    const parts = parsed.pathname.split("/").filter(Boolean);
+    if (parts.length < 3 || parts[0] !== "g" || !parts[1]?.startsWith("g-p-") || parts[1] === "g-p-") return "";
+    const valid = (parts[2] === "project" && parts.length === 3) ||
+      (parts[2] === "c" && parts.length === 4 && Boolean(parts[3]));
+    return valid ? `https://chatgpt.com/g/${parts[1]}/project` : "";
+  } catch {
+    return "";
+  }
+}
+
 export function liveBrowserConversationUrlFromSession(
   session?: WebModelBrowserSession | null,
 ): string {
@@ -68,7 +84,7 @@ export function savedTargetDraftFromSession(session?: WebModelBrowserSession | n
     targetState === "new_chat_submitted" ||
     session?.pending_new_chat_bind
   ) {
-    return { mode: "new", url: "" };
+    return { mode: "new", url: chatGptProjectUrl(target?.url || session?.pending_new_chat_url) };
   }
   return { mode: "existing", url: "" };
 }
@@ -98,7 +114,7 @@ export function targetDraftMatchesSaved({
 }): boolean {
   const normalizedUrl = String(url || "").trim();
   const savedUrl = String(saved.url || "").trim();
-  if (mode === "new") return saved.mode === "new";
+  if (mode === "new") return saved.mode === "new" && chatGptProjectUrl(normalizedUrl) === chatGptProjectUrl(savedUrl);
   if (mode === "existing") return saved.mode === "existing" && normalizedUrl === savedUrl;
   return false;
 }

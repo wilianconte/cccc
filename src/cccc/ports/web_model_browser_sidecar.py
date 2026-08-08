@@ -169,6 +169,32 @@ def _conversation_url_from_tab(value: Any) -> str:
     return _normalize_chatgpt_url(value, require_conversation=True)
 
 
+def _project_url_from_tab(value: Any) -> str:
+    """Return the canonical ChatGPT project home for a project or project chat URL."""
+    normalized = _normalize_chatgpt_url(value)
+    if not normalized:
+        return ""
+    parsed = urlsplit(normalized)
+    parts = [part for part in str(parsed.path or "").split("/") if part]
+    if len(parts) < 3 or parts[0] != "g" or not parts[1].startswith("g-p-"):
+        return ""
+    if len(parts[1]) <= len("g-p-"):
+        return ""
+    if parts[2] == "project" and len(parts) == 3:
+        pass
+    elif parts[2] == "c" and len(parts) == 4 and parts[3]:
+        pass
+    else:
+        return ""
+    return urlunsplit(("https", str(parsed.netloc), f"/g/{parts[1]}/project", "", ""))
+
+
+def _conversation_belongs_to_project(conversation_url: Any, project_url: Any) -> bool:
+    expected = _project_url_from_tab(project_url)
+    actual = _project_url_from_tab(conversation_url)
+    return bool(expected and actual and expected == actual)
+
+
 def _wait_for_conversation_url(page: Any, *, timeout_seconds: float = 15.0) -> str:
     deadline = time.time() + max(1.0, float(timeout_seconds))
     while time.time() < deadline:
@@ -2599,6 +2625,17 @@ def _record_pending_new_chat_bound(
     normalized = _conversation_url_from_tab(conversation_url)
     if not normalized:
         return {"ok": False, "resolved": False, "error": "invalid_conversation_url"}
+    project_url = _project_url_from_tab(state.get("project_url")) or _project_url_from_tab(
+        state.get("pending_new_chat_url")
+    )
+    if not project_url:
+        return {"ok": False, "resolved": False, "error": "chatgpt_project_required"}
+    if not _conversation_belongs_to_project(normalized, project_url):
+        return {
+            "ok": False,
+            "resolved": False,
+            "error": "chatgpt_conversation_outside_required_project",
+        }
     now = utc_now_iso()
     pending_url = (
         _normalize_chatgpt_url(state.get("pending_new_chat_url")) or CHATGPT_URL

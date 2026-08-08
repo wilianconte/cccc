@@ -18,6 +18,7 @@ from ...ports.web_model_browser_sidecar import (
     CHATGPT_URL,
     _conversation_url_from_tab,
     _normalize_chatgpt_url,
+    _project_url_from_tab,
     chatgpt_browser_profile_dir,
     close_chatgpt_browser_session,
     read_chatgpt_browser_process_state,
@@ -132,6 +133,9 @@ def _open_url_for_actor(group_id: str, actor_id: str) -> str:
     conversation_url = _conversation_url_from_tab(state.get("conversation_url"))
     if conversation_url:
         return conversation_url
+    project_url = _project_url_from_tab(state.get("project_url"))
+    if project_url:
+        return project_url
     return CHATGPT_URL
 
 
@@ -139,26 +143,55 @@ def get_web_model_chatgpt_conversation_state(*, group_id: str, actor_id: str) ->
     """Return the durable conversation binding state without inspecting page content."""
     state = read_chatgpt_browser_state(group_id, actor_id)
     conversation_url = _conversation_url_from_tab(state.get("conversation_url"))
+    project_url = (
+        _project_url_from_tab(state.get("project_url"))
+        or _project_url_from_tab(conversation_url)
+        or _project_url_from_tab(state.get("pending_new_chat_url"))
+        or _project_url_from_tab(state.get("last_tab_url"))
+    )
+    binding_error = str(state.get("last_error") or "")
+    if conversation_url and not project_url:
+        binding_error = "chatgpt_conversation_outside_required_project"
     return {
-        "has_bound_conversation": bool(conversation_url),
+        "has_bound_conversation": bool(conversation_url and project_url),
+        "has_project": bool(project_url),
+        "project_url": project_url,
         "pending_new_chat_bind": bool(state.get("pending_new_chat_bind")),
         "pending_new_chat_bind_started_at": str(state.get("pending_new_chat_bind_started_at") or ""),
         "new_chat_bound_at": str(state.get("new_chat_bound_at") or ""),
         "target_saved_at": str(state.get("target_saved_at") or ""),
-        "last_error": str(state.get("last_error") or ""),
+        "last_error": binding_error,
     }
 
 
-def prepare_web_model_chatgpt_new_conversation(*, group_id: str, actor_id: str) -> dict[str, Any]:
+def prepare_web_model_chatgpt_new_conversation(
+    *, group_id: str, actor_id: str, project_url: str = ""
+) -> dict[str, Any]:
     """Arm the next browser delivery to create and bind a fresh ChatGPT conversation."""
+    state = read_chatgpt_browser_state(group_id, actor_id)
+    requested_project = _project_url_from_tab(project_url)
+    if str(project_url or "").strip() and not requested_project:
+        raise RuntimeError("chatgpt_project_url_invalid")
+    existing_project = (
+        _project_url_from_tab(state.get("project_url"))
+        or _project_url_from_tab(state.get("conversation_url"))
+        or _project_url_from_tab(state.get("pending_new_chat_url"))
+        or _project_url_from_tab(state.get("last_tab_url"))
+    )
+    if requested_project and existing_project and requested_project != existing_project:
+        raise RuntimeError("chatgpt_project_mismatch")
+    target_project = requested_project or existing_project
+    if not target_project:
+        raise RuntimeError("chatgpt_project_required; root ChatGPT fallback is disabled")
     saved_at = utc_now_iso()
     record_chatgpt_browser_state(
         group_id,
         actor_id,
         {
             "conversation_url": "",
+            "project_url": target_project,
             "pending_new_chat_bind": True,
-            "pending_new_chat_url": CHATGPT_URL,
+            "pending_new_chat_url": target_project,
             "pending_new_chat_bind_started_at": saved_at,
             "pending_new_chat_submitted": False,
             "pending_new_chat_submitted_at": "",

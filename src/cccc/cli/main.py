@@ -439,14 +439,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_runtime_web_model = runtime_sub.add_parser("web-model", help="ChatGPT Web conversation operations")
     runtime_web_model_sub = p_runtime_web_model.add_subparsers(dest="web_model_action", required=True)
-    for action, help_text in (
-        ("status", "Show the durable conversation binding state"),
-        ("new-chat", "Arm the next delivery to bind a fresh conversation"),
-    ):
-        parser = runtime_web_model_sub.add_parser(action, help=help_text)
-        parser.add_argument("--group", default="", help="Target group_id (default: active group)")
-        parser.add_argument("--actor", dest="actor_id", required=True, help="Target web_model actor_id")
-        parser.set_defaults(func=cmd_runtime_web_model)
+    p_runtime_web_model_status = runtime_web_model_sub.add_parser(
+        "status", help="Show the durable conversation binding state"
+    )
+    p_runtime_web_model_status.add_argument("--group", default="", help="Target group_id (default: active group)")
+    p_runtime_web_model_status.add_argument("--actor", dest="actor_id", required=True, help="Target web_model actor_id")
+    p_runtime_web_model_status.set_defaults(func=cmd_runtime_web_model)
+    p_runtime_web_model_new = runtime_web_model_sub.add_parser(
+        "new-chat", help="Arm the next delivery to bind a fresh project conversation"
+    )
+    p_runtime_web_model_new.add_argument("--group", default="", help="Target group_id (default: active group)")
+    p_runtime_web_model_new.add_argument("--actor", dest="actor_id", required=True, help="Target web_model actor_id")
+    p_runtime_web_model_new.add_argument(
+        "--project-url", required=True, help="Required ChatGPT project home URL"
+    )
+    p_runtime_web_model_new.set_defaults(func=cmd_runtime_web_model)
 
     p_space = sub.add_parser("space", help="Manage Group Space provider-backed shared memory")
     space_sub = p_space.add_subparsers(dest="action", required=True)

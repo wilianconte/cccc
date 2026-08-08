@@ -137,10 +137,24 @@ async fn bind_current(State(state): State<AppState>, Json(body): Json<Value>) ->
         let provider = super::web_model_connector_store::for_actor(&state, &group_id, &actor_id)
             .and_then(|item| item["provider"].as_str().map(str::to_owned))
             .unwrap_or_else(|| "chatgpt".into());
-        json!({"state":"new_chat_armed","kind":"new_chat","url":provider_url(&provider),"saved_at":utc_now(),"next_delivery":"new_chat"})
+        let target_url = if provider.trim().to_ascii_lowercase().starts_with("chatgpt") {
+            let requested = body
+                .get("project_url")
+                .and_then(Value::as_str)
+                .unwrap_or(url.as_str());
+            chatgpt_project_url(requested).ok_or_else(|| {
+                ApiError::bad("new ChatGPT chats require a project URL; root fallback is disabled")
+            })?
+        } else {
+            provider_url(&provider).to_owned()
+        };
+        json!({"state":"new_chat_armed","kind":"new_chat","url":target_url,"saved_at":utc_now(),"next_delivery":"new_chat"})
     } else {
         if !url.starts_with("http://") && !url.starts_with("https://") {
             return Err(ApiError::bad("a browser conversation URL is required"));
+        }
+        if url.contains("chatgpt.com") && !is_chatgpt_project_conversation(&url) {
+            return Err(ApiError::bad("ChatGPT conversations must belong to a project"));
         }
         json!({"state":"bound_existing_chat","kind":"existing_chat","url":url,"saved_at":utc_now(),"next_delivery":"existing_chat"})
     };
@@ -595,6 +609,30 @@ fn provider_url(provider: &str) -> &'static str {
     }
 }
 
+fn chatgpt_project_url(raw: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(raw.trim()).ok()?;
+    if parsed.scheme() != "https" || parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase() != "chatgpt.com" {
+        return None;
+    }
+    let parts = parsed.path_segments()?.filter(|part| !part.is_empty()).collect::<Vec<_>>();
+    if parts.len() < 3 || parts[0] != "g" || !parts[1].starts_with("g-p-") || parts[1] == "g-p-" {
+        return None;
+    }
+    let valid = (parts[2] == "project" && parts.len() == 3)
+        || (parts[2] == "c" && parts.len() == 4 && !parts[3].is_empty());
+    valid.then(|| format!("https://chatgpt.com/g/{}/project", parts[1]))
+}
+
+fn is_chatgpt_project_conversation(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    let Some(parts) = parsed.path_segments().map(|segments| segments.filter(|part| !part.is_empty()).collect::<Vec<_>>()) else {
+        return false;
+    };
+    chatgpt_project_url(raw).is_some() && parts.len() == 4 && parts[2] == "c" && !parts[3].is_empty()
+}
+
 fn browser_open_url(target: &Value, provider_url: &str) -> String {
     let stored = target["url"].as_str().map(str::trim).unwrap_or_default();
     let stored_is_http =
@@ -688,7 +726,7 @@ mod profile_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{browser_open_url, required_identifier};
+    use super::{browser_open_url, chatgpt_project_url, required_identifier};
     use serde_json::json;
 
     #[test]
@@ -705,11 +743,21 @@ mod tests {
         );
         assert_eq!(
             browser_open_url(
-                &json!({"kind":"new_chat","url":"https://chatgpt.com/"}),
+                &json!({"kind":"new_chat","url":"https://chatgpt.com/g/g-p-test/project"}),
                 "https://example.test/",
             ),
-            "https://chatgpt.com/"
+            "https://chatgpt.com/g/g-p-test/project"
         );
+    }
+
+    #[test]
+    fn chatgpt_project_is_canonical_and_root_is_rejected() {
+        assert_eq!(
+            chatgpt_project_url("https://chatgpt.com/g/g-p-memory/c/chat-1?model=gpt-5"),
+            Some("https://chatgpt.com/g/g-p-memory/project".to_owned())
+        );
+        assert_eq!(chatgpt_project_url("https://chatgpt.com/"), None);
+        assert_eq!(chatgpt_project_url("https://chatgpt.com/c/chat-1"), None);
     }
 
     #[test]

@@ -24,8 +24,10 @@ from ...util.time import parse_utc_iso, utc_now_iso
 from ...ports.web_model_browser_sidecar import (
     CHATGPT_URL,
     CHATGPT_SUBMIT_DEFERRED_MARKER,
+    _conversation_belongs_to_project,
     chatgpt_compatibility_image_path,
     _conversation_url_from_tab,
+    _project_url_from_tab,
     read_chatgpt_browser_state,
     record_chatgpt_browser_state,
     resolve_pending_chatgpt_conversation,
@@ -575,10 +577,7 @@ def _pending_new_chat_state(group_id: str, actor_id: str) -> Dict[str, Any]:
                 },
             )
             return {
-                "target_url": str(
-                    state.get("pending_new_chat_url") or CHATGPT_URL
-                ).strip()
-                or CHATGPT_URL,
+                "target_url": _project_url_from_tab(state.get("pending_new_chat_url")),
                 "auto_bind_new_chat": True,
                 "retry_pending_new_chat": True,
             }
@@ -591,8 +590,7 @@ def _pending_new_chat_state(group_id: str, actor_id: str) -> Dict[str, Any]:
             "pending_new_chat_submitted": True,
         }
     return {
-        "target_url": str(state.get("pending_new_chat_url") or CHATGPT_URL).strip()
-        or CHATGPT_URL,
+        "target_url": _project_url_from_tab(state.get("pending_new_chat_url")),
         "auto_bind_new_chat": True,
     }
 
@@ -833,6 +831,27 @@ def submit_next_web_model_browser_turn(
     delivered_conversation_url = str(
         browser_result.get("conversation_url") or ""
     ).strip() or _conversation_url_from_tab(browser_result.get("tab_url"))
+    if ok and auto_bind_new_chat:
+        expected_project = (
+            _project_url_from_tab(previous_browser_state.get("project_url"))
+            or _project_url_from_tab(target_url)
+        )
+        if not expected_project:
+            ok = False
+            delivery_result = {
+                **delivery_result,
+                "ok": False,
+                "error": "chatgpt_project_required; root ChatGPT fallback is disabled",
+            }
+        elif delivered_conversation_url and not _conversation_belongs_to_project(
+            delivered_conversation_url, expected_project
+        ):
+            ok = False
+            delivery_result = {
+                **delivery_result,
+                "ok": False,
+                "error": "new ChatGPT chat was created outside the required project",
+            }
     pending_conversation_url = bool(
         ok
         and auto_bind_new_chat
@@ -878,7 +897,7 @@ def submit_next_web_model_browser_turn(
                 "bootstrap_seed_delivered_at": utc_now_iso(),
                 "bootstrap_seed_version": _BOOTSTRAP_SEED_VERSION,
                 "bootstrap_seed_digest": str(seed_digest or "").strip(),
-                "bootstrap_seed_conversation_url": target_url or CHATGPT_URL,
+                "bootstrap_seed_conversation_url": target_url,
             }
             if bootstrap_seed
             else {
@@ -894,7 +913,7 @@ def submit_next_web_model_browser_turn(
             {
                 "conversation_url": "",
                 "pending_new_chat_bind": True,
-                "pending_new_chat_url": target_url or CHATGPT_URL,
+                "pending_new_chat_url": target_url,
                 "pending_new_chat_submitted": True,
                 "pending_new_chat_submitted_at": utc_now_iso(),
                 "pending_new_chat_delivery_id": pending_delivery_id,
