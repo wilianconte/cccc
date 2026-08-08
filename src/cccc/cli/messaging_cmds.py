@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 
+from ..kernel.chat_idempotency import find_existing_reply_result
 from .common import *  # noqa: F401,F403
 
 __all__ = [
@@ -58,6 +59,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         _print_json({"ok": False, "error": {"code": "invalid_priority", "message": "priority must be 'normal' or 'attention'"}})
         return 2
     reply_required = bool(getattr(args, "reply_required", False))
+    client_id = str(getattr(args, "client_id", "") or "").strip()
 
     if _ensure_daemon_running():
         resp = call_daemon(
@@ -71,6 +73,7 @@ def cmd_send(args: argparse.Namespace) -> int:
                     "to": to_tokens,
                     "priority": priority,
                     "reply_required": reply_required,
+                    "client_id": client_id,
                 },
             }
         )
@@ -81,6 +84,11 @@ def cmd_send(args: argparse.Namespace) -> int:
             return _return_daemon_rejection(resp)
 
     # Fallback: local execution (dev convenience)
+    if client_id:
+        existing = find_existing_reply_result(group, client_id=client_id, by=by)
+        if existing is not None:
+            _print_json({"ok": True, "result": existing})
+            return 0
     try:
         to = resolve_recipient_tokens(group, to_tokens)
     except Exception as e:
@@ -120,6 +128,7 @@ def cmd_send(args: argparse.Namespace) -> int:
             to=to,
             priority=priority,
             reply_required=reply_required,
+            client_id=client_id or None,
         ).model_dump(),
     )
     try:

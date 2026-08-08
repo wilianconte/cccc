@@ -164,6 +164,36 @@ class TestCliDaemonFallback(unittest.TestCase):
         finally:
             cleanup()
 
+    def test_send_forwards_client_id_to_daemon(self) -> None:
+        from cccc import cli
+
+        _, cleanup = self._with_home()
+        try:
+            group_id = self._create_group()
+            args = Namespace(
+                group=group_id,
+                text="idempotent wake",
+                by="user",
+                path="",
+                to=[],
+                priority="attention",
+                reply_required=False,
+                client_id="worker-demand:one:g1:a1",
+            )
+
+            with patch.object(cli, "_ensure_daemon_running", return_value=True), \
+                 patch.object(cli, "call_daemon", return_value={"ok": True, "result": {}}) as call_daemon, \
+                 patch.object(cli, "_print_json"):
+                code = cli.cmd_send(args)
+
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                (call_daemon.call_args.args[0].get("args") or {}).get("client_id"),
+                "worker-demand:one:g1:a1",
+            )
+        finally:
+            cleanup()
+
     def test_reply_defaults_to_actor_env_inside_runtime(self) -> None:
         from cccc import cli
         from cccc.contracts.v1 import ChatMessageData

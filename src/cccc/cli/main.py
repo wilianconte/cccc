@@ -246,6 +246,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_send.add_argument("--priority", choices=["normal", "attention"], default="normal", help="Message mode")
     p_send.add_argument("--reply-required", action="store_true", help="Require recipients to reply")
     p_send.add_argument("--path", default="", help="Send message under this scope (path inside repo/scope)")
+    p_send.add_argument("--client-id", default="", help="Client-generated idempotency key")
     p_send.set_defaults(func=cmd_send)
 
     p_tracked_send = sub.add_parser("tracked-send", help="Create a task and send one linked delegation message")
