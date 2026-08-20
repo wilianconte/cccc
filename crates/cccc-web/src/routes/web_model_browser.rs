@@ -586,11 +586,43 @@ fn browser_profile_path(home: &Path, group_id: &str, actor_id: &str) -> Result<P
         .join("browser-profiles/web-model")
         .join(group_id)
         .join(actor_id);
-    if directory_has_content(&shared) || !directory_has_content(&legacy) {
-        Ok(shared)
-    } else {
-        Ok(legacy)
+    let scoped = home
+        .join("state/web_model_browser/_shared/chatgpt_web/actors")
+        .join(group_id)
+        .join(actor_id)
+        .join("chrome_profile");
+    if directory_has_content(&scoped) {
+        return Ok(scoped);
     }
+    let seed = if directory_has_content(&shared) {
+        Some(shared.as_path())
+    } else if directory_has_content(&legacy) {
+        Some(legacy.as_path())
+    } else {
+        None
+    };
+    if let Some(seed) = seed {
+        copy_profile_tree(seed, &scoped).map_err(io_error)?;
+    } else {
+        fs::create_dir_all(&scoped).map_err(io_error)?;
+    }
+    Ok(scoped)
+}
+
+fn copy_profile_tree(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let source_path = entry.path();
+        let destination_path = destination.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            copy_profile_tree(&source_path, &destination_path)?;
+        } else if file_type.is_file() {
+            fs::copy(&source_path, &destination_path)?;
+        }
+    }
+    Ok(())
 }
 
 fn directory_has_content(path: &Path) -> bool {
@@ -693,34 +725,36 @@ mod profile_tests {
     use super::browser_profile_path;
 
     #[test]
-    fn browser_profile_prefers_shared_cross_implementation_login() {
+    fn browser_profiles_seed_from_shared_login_but_are_actor_scoped() {
         let temp = tempfile::tempdir().expect("tempdir");
         let shared = temp
             .path()
             .join("state/web_model_browser/_shared/chatgpt_web/chrome_profile");
-        let legacy = temp.path().join("browser-profiles/web-model/group/web1");
         std::fs::create_dir_all(&shared).expect("shared profile");
-        std::fs::create_dir_all(&legacy).expect("legacy profile");
         std::fs::write(shared.join("Cookies"), b"shared").expect("shared marker");
-        std::fs::write(legacy.join("Cookies"), b"legacy").expect("legacy marker");
 
-        assert_eq!(
-            browser_profile_path(temp.path(), "group", "web1").expect("profile"),
-            shared
-        );
+        let first = browser_profile_path(temp.path(), "group", "web1").expect("first profile");
+        let second = browser_profile_path(temp.path(), "group", "web2").expect("second profile");
+
+        assert_ne!(first, second);
+        assert_ne!(first, shared);
+        assert_eq!(std::fs::read(first.join("Cookies")).expect("first cookies"), b"shared");
+        assert_eq!(std::fs::read(second.join("Cookies")).expect("second cookies"), b"shared");
+        assert_eq!(std::fs::read(shared.join("Cookies")).expect("shared cookies"), b"shared");
     }
 
     #[test]
-    fn browser_profile_keeps_legacy_rust_login_until_shared_migration() {
+    fn browser_profile_seeds_actor_from_legacy_rust_login() {
         let temp = tempfile::tempdir().expect("tempdir");
         let legacy = temp.path().join("browser-profiles/web-model/group/web1");
         std::fs::create_dir_all(&legacy).expect("legacy profile");
         std::fs::write(legacy.join("Cookies"), b"legacy").expect("legacy marker");
 
-        assert_eq!(
-            browser_profile_path(temp.path(), "group", "web1").expect("profile"),
-            legacy
-        );
+        let scoped = browser_profile_path(temp.path(), "group", "web1").expect("profile");
+
+        assert_ne!(scoped, legacy);
+        assert_eq!(std::fs::read(scoped.join("Cookies")).expect("scoped cookies"), b"legacy");
+        assert_eq!(std::fs::read(legacy.join("Cookies")).expect("legacy cookies"), b"legacy");
     }
 }
 

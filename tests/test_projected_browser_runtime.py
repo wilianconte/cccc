@@ -91,9 +91,18 @@ class _FakePage:
     def __init__(self) -> None:
         self.url = "http://127.0.0.1:3000"
         self.screenshot_calls = []
+        self.session_storage: dict[str, str] = {}
+        self.closed = False
+        self._opener = None
 
     def is_closed(self) -> bool:
-        return False
+        return self.closed
+
+    def opener(self):
+        return self._opener
+
+    def close(self) -> None:
+        self.closed = True
 
     def on(self, *_args, **_kwargs) -> None:
         return None
@@ -107,6 +116,18 @@ class _FakePage:
     def screenshot(self, **kwargs):
         self.screenshot_calls.append(dict(kwargs))
         return b"frame"
+
+    def evaluate(self, script, arg=None):
+        source = str(script or "")
+        if "sessionStorage.getItem" in source:
+            return self.session_storage.get(str(arg or ""), "")
+        if "sessionStorage.setItem" in source and isinstance(arg, list) and len(arg) == 2:
+            self.session_storage[str(arg[0])] = str(arg[1])
+            return None
+        return None
+
+    def wait_for_load_state(self, *_args, **_kwargs) -> None:
+        return None
 
     def wait_for_timeout(self, _timeout_ms: int) -> None:
         return None
@@ -1127,6 +1148,46 @@ class TestProjectedBrowserRuntime(unittest.TestCase):
         self.assertEqual(str(getattr(launched, "strategy", "") or ""), "playwright_chromium")
         launched.close()
 
+    def test_adopted_cdp_uses_distinct_tagged_pages_per_actor(self) -> None:
+        from cccc.daemon.browser import projected_browser_runtime as runtime
+
+        fake_cm = _FakePlaywrightCM()
+        browser = _FakeBrowser()
+        context = browser.contexts[0]
+        with (
+            patch.object(runtime, "ensure_sync_playwright", return_value=lambda: fake_cm),
+            patch.object(runtime, "_wait_cdp_endpoint", return_value=True),
+            patch.object(
+                fake_cm.playwright.chromium,
+                "connect_over_cdp",
+                return_value=browser,
+            ),
+        ):
+            actor_a = runtime.launch_projected_browser_runtime(
+                profile_dir=runtime.Path("/tmp/web-model-chatgpt-profile"),
+                url="https://chatgpt.com/c/a",
+                width=1280,
+                height=800,
+                existing_cdp_port=9444,
+                page_tag="web_model:g:a",
+            )
+            actor_b = runtime.launch_projected_browser_runtime(
+                profile_dir=runtime.Path("/tmp/web-model-chatgpt-profile"),
+                url="https://chatgpt.com/c/b",
+                width=1280,
+                height=800,
+                existing_cdp_port=9444,
+                page_tag="web_model:g:b",
+            )
+
+        self.assertIsNot(actor_a.page, actor_b.page)
+        self.assertEqual(actor_a.page.url, "https://chatgpt.com/c/a")
+        self.assertEqual(actor_b.page.url, "https://chatgpt.com/c/b")
+        self.assertEqual(runtime._page_projected_tag(actor_a.page), "web_model:g:a")
+        self.assertEqual(runtime._page_projected_tag(actor_b.page), "web_model:g:b")
+        actor_a.close()
+        actor_b.close()
+
     def test_require_system_browser_cdp_disables_managed_chromium_fallback(self) -> None:
         from cccc.daemon.browser import projected_browser_runtime as runtime
 
@@ -1192,6 +1253,96 @@ class TestProjectedBrowserRuntime(unittest.TestCase):
         browser = fake_cm.playwright.chromium.last_browser
         self.assertEqual(browser.contexts[0].pages[0].url, "https://chatgpt.com/c/adopted-chat")
         launched.close()
+
+    def test_existing_cdp_uses_dedicated_page_tag_per_actor(self) -> None:
+        from cccc.daemon.browser import projected_browser_runtime as runtime
+
+        fake_cm = _FakePlaywrightCM()
+        browser = _FakeBrowser()
+        context = browser.contexts[0]
+        first = context.pages[0]
+        first.url = "https://chatgpt.com/c/unrelated"
+        actor_a = context.new_page()
+        actor_a.url = "https://chatgpt.com/c/actor-a-old"
+        actor_a.session_storage[runtime._PROJECTED_PAGE_TAG_KEY] = "web_model:g-test:actor-a"
+
+        with patch.object(runtime, "ensure_sync_playwright", return_value=lambda: fake_cm), patch.object(
+            runtime, "_wait_cdp_endpoint", return_value=True
+        ), patch.object(
+            fake_cm.playwright.chromium, "connect_over_cdp", return_value=browser
+        ):
+            launched_a = runtime.launch_projected_browser_runtime(
+                profile_dir=runtime.Path("/tmp/web-model-chatgpt-profile"),
+                url="https://chatgpt.com/c/actor-a-current",
+                width=1280,
+                height=800,
+                require_system_browser_cdp=True,
+                existing_cdp_port=9444,
+                page_tag="web_model:g-test:actor-a",
+            )
+            launched_b = runtime.launch_projected_browser_runtime(
+                profile_dir=runtime.Path("/tmp/web-model-chatgpt-profile"),
+                url="https://chatgpt.com/c/actor-b-current",
+                width=1280,
+                height=800,
+                require_system_browser_cdp=True,
+                existing_cdp_port=9444,
+                page_tag="web_model:g-test:actor-b",
+            )
+
+        self.assertIs(launched_a.page, actor_a)
+        self.assertEqual(actor_a.url, "https://chatgpt.com/c/actor-a-current")
+        self.assertEqual(len(context.pages), 3)
+        actor_b = context.pages[2]
+        self.assertIs(launched_b.page, actor_b)
+        self.assertEqual(actor_b.url, "https://chatgpt.com/c/actor-b-current")
+        self.assertEqual(
+            actor_b.session_storage[runtime._PROJECTED_PAGE_TAG_KEY],
+            "web_model:g-test:actor-b",
+        )
+        self.assertEqual(first.url, "https://chatgpt.com/c/unrelated")
+        launched_a.close()
+        launched_b.close()
+        self.assertTrue(actor_a.closed)
+        self.assertTrue(actor_b.closed)
+        self.assertFalse(first.closed)
+
+    def test_actor_scoped_runtime_ignores_pages_opened_by_other_actor(self) -> None:
+        from cccc.daemon.browser import projected_browser_runtime as runtime
+
+        context = _FakeContext()
+        actor_a = context.pages[0]
+        actor_a.url = "https://chatgpt.com/c/actor-a"
+        actor_a.session_storage[runtime._PROJECTED_PAGE_TAG_KEY] = "web_model:g-test:actor-a"
+        projected = runtime.PlaywrightProjectedRuntime(
+            playwright_cm=_FakePlaywrightCM(),
+            context=context,
+            page=actor_a,
+            cdp_session=context.new_cdp_session(actor_a),
+            width=1280,
+            height=800,
+            strategy="test",
+            close_context_on_close=False,
+            close_page_on_close=True,
+            page_tag="web_model:g-test:actor-a",
+        )
+
+        actor_b_popup = context.new_page()
+        actor_b_popup.session_storage[runtime._PROJECTED_PAGE_TAG_KEY] = "web_model:g-test:actor-b"
+        projected._handle_new_page(actor_b_popup)
+        self.assertIs(projected.page, actor_a)
+
+        actor_a_popup = context.new_page()
+        actor_a_popup._opener = actor_a
+        projected._handle_new_page(actor_a_popup)
+        self.assertIs(projected.page, actor_a_popup)
+        self.assertEqual(
+            actor_a_popup.session_storage[runtime._PROJECTED_PAGE_TAG_KEY],
+            "web_model:g-test:actor-a",
+        )
+        projected.close()
+        self.assertTrue(actor_a_popup.closed)
+        self.assertFalse(actor_b_popup.closed)
 
     def test_capture_frame_uses_cdp_screencast(self) -> None:
         from cccc.daemon.browser import projected_browser_runtime as runtime

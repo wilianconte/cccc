@@ -74,15 +74,11 @@ def require_no_other_chatgpt_web_model_actor(
     group_id: str,
     actor_id: str = "",
 ) -> None:
-    existing = find_existing_chatgpt_web_model_actor(
-        exclude_group_id=group_id,
-        exclude_actor_id=actor_id,
-    )
-    if existing is None:
-        return
-    label = existing.get("title") or existing.get("actor_id") or "ChatGPT Web Model"
-    raise ValueError(
-        "ChatGPT Web Model is limited to one actor per CCCC instance "
-        f"(existing actor: {label} in group {existing.get('group_id')}). "
-        "Remove the existing ChatGPT Web Model actor before creating another."
-    )
+    """Compatibility hook retained after web_model became actor-scoped.
+
+    Multiple standard web_model actors may coexist. They share one authenticated
+    Chrome process/profile but receive dedicated projected sessions/tabs keyed by
+    group_id + actor_id, so there is no instance-wide singleton to enforce.
+    """
+    _ = (group_id, actor_id)
+    return None

@@ -46,17 +46,14 @@ def handle_actor_remove(
         return _error("group_not_found", f"group not found: {group_id}")
     before_foreman = foreman_id(group)
     avatar_rel_path = ""
+    removed_web_model = False
     try:
         require_actor_permission(group, by=by, action="actor.remove", target_actor_id=actor_id)
         actor_doc = find_actor(group, actor_id)
         if isinstance(actor_doc, dict):
             avatar_rel_path = str(actor_doc.get("avatar_asset_path") or "").strip()
+            removed_web_model = str(actor_doc.get("runtime") or "").strip() == "web_model"
         remove_actor(group, actor_id)
-        if isinstance(actor_doc, dict) and str(actor_doc.get("runtime") or "").strip() == "web_model":
-            try:
-                clear_web_model_chatgpt_browser_actor_runtime(group_id=group.group_id, actor_id=actor_id)
-            except Exception:
-                pass
         codex_app_supervisor.stop_actor(group_id=group.group_id, actor_id=actor_id)
         claude_app_supervisor.stop_actor(group_id=group.group_id, actor_id=actor_id)
         pty_runner.SUPERVISOR.stop_actor(group_id=group.group_id, actor_id=actor_id)
@@ -88,6 +85,17 @@ def handle_actor_remove(
             group.save()
     except Exception:
         pass
+
+    # Clear the actor-scoped browser target only after all mutations through the
+    # original Group object have been saved; otherwise a later group.save() can
+    # resurrect the removed actor's stale canonical target.
+    if removed_web_model:
+        try:
+            clear_web_model_chatgpt_browser_actor_runtime(
+                group_id=group.group_id, actor_id=actor_id
+            )
+        except Exception:
+            pass
 
     event = append_event(
         group.ledger_path,

@@ -37,8 +37,10 @@ _MANAGER = ProjectedBrowserSessionManager(
     idle_message="No projected ChatGPT browser session is active.",
 )
 _CHANNEL_CANDIDATES = ("chrome", "msedge")
-_GLOBAL_SESSION_KEY = "chatgpt_web"
-_SESSION_WRITE_LOCK = threading.RLock()
+_HOST_SESSION_KEY = "chatgpt_web_host"
+_SESSION_WRITE_LOCKS_GUARD = threading.RLock()
+_SESSION_WRITE_LOCKS: dict[str, threading.RLock] = {}
+_HOST_WRITE_LOCK = threading.RLock()
 _STARTING_STALE_SECONDS = 30.0
 _WARMUP_RETRY_SECONDS = 30.0
 _WARMUP_LOCK = threading.RLock()
@@ -47,8 +49,23 @@ _WARMUP_LAST_ATTEMPT: dict[str, float] = {}
 
 
 def _session_key(group_id: str, actor_id: str) -> str:
-    _ = (group_id, actor_id)
-    return _GLOBAL_SESSION_KEY
+    gid = str(group_id or "").strip()
+    aid = str(actor_id or "").strip()
+    return f"chatgpt_web:{gid}:{aid}"
+
+
+def _page_tag(group_id: str, actor_id: str) -> str:
+    return f"web_model:{str(group_id or '').strip()}:{str(actor_id or '').strip()}"
+
+
+def _session_write_lock(group_id: str, actor_id: str) -> threading.RLock:
+    key = _session_key(group_id, actor_id)
+    with _SESSION_WRITE_LOCKS_GUARD:
+        lock = _SESSION_WRITE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _SESSION_WRITE_LOCKS[key] = lock
+        return lock
 
 
 def _metadata(snapshot: dict[str, Any] | None) -> dict[str, Any]:
@@ -56,65 +73,52 @@ def _metadata(snapshot: dict[str, Any] | None) -> dict[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
 
-def _record_projected_browser_state(group_id: str, actor_id: str, snapshot: dict[str, Any]) -> None:
+def _record_shared_browser_process(group_id: str, actor_id: str, snapshot: dict[str, Any]) -> None:
     meta = _metadata(snapshot)
-    snapshot_state = str((snapshot or {}).get("state") or "").strip().lower()
-    if snapshot_state == "failed":
-        _clear_projected_browser_state_if_matching(group_id, actor_id, snapshot)
-        return
-    if snapshot_state != "ready":
+    if str((snapshot or {}).get("state") or "").strip().lower() != "ready":
         return
     cdp_port = int(meta.get("cdp_port") or 0)
     if cdp_port <= 0:
         return
     profile_dir = chatgpt_browser_profile_dir(group_id, actor_id)
-    process_update = {
-        "pid": int(meta.get("pid") or 0),
-        "cdp_port": cdp_port,
-        "browser_binary": str(meta.get("browser_binary") or ""),
-        "profile_dir": str(profile_dir),
-        "visibility": "projected",
-        "display": str(meta.get("display") or ""),
-        "display_owned": bool(meta.get("display_owned")),
-        "display_owner": str(meta.get("display_owner") or ""),
-        "started_at": str(meta.get("started_at") or snapshot.get("started_at") or ""),
-        "last_tab_url": str(snapshot.get("url") or CHATGPT_URL),
-    }
-    record_chatgpt_browser_process_state(process_update)
+    record_chatgpt_browser_process_state(
+        {
+            "pid": int(meta.get("pid") or 0),
+            "cdp_port": cdp_port,
+            "browser_binary": str(meta.get("browser_binary") or ""),
+            "profile_dir": str(profile_dir),
+            "visibility": "projected",
+            "display": str(meta.get("display") or ""),
+            "display_owned": bool(meta.get("display_owned")),
+            "display_owner": str(meta.get("display_owner") or ""),
+            "started_at": str(meta.get("started_at") or snapshot.get("started_at") or ""),
+            "last_tab_url": str(snapshot.get("url") or CHATGPT_URL),
+        }
+    )
+
+
+def _record_projected_browser_state(group_id: str, actor_id: str, snapshot: dict[str, Any]) -> None:
+    snapshot_state = str((snapshot or {}).get("state") or "").strip().lower()
+    if snapshot_state == "failed":
+        error = (snapshot or {}).get("error")
+        message = ""
+        if isinstance(error, dict):
+            message = str(error.get("message") or "").strip()
+        record_chatgpt_browser_state(
+            group_id,
+            actor_id,
+            {"last_error": message or str((snapshot or {}).get("message") or "").strip()},
+        )
+        return
+    if snapshot_state != "ready":
+        return
+    _record_shared_browser_process(group_id, actor_id, snapshot)
     record_chatgpt_browser_state(
         group_id,
         actor_id,
         {
             "last_tab_url": str(snapshot.get("url") or CHATGPT_URL),
-        },
-    )
-
-
-def _clear_projected_browser_state_if_matching(group_id: str, actor_id: str, snapshot: dict[str, Any]) -> None:
-    meta = _metadata(snapshot)
-    cdp_port = int(meta.get("cdp_port") or 0)
-    current = read_chatgpt_browser_process_state()
-    actor_state = read_chatgpt_browser_state(group_id, actor_id)
-    current_port = int(current.get("cdp_port") or 0)
-    current_visibility = str(current.get("visibility") or "").strip().lower()
-    if cdp_port > 0 and current_port not in {0, cdp_port} and current_visibility != "projected":
-        return
-    record_chatgpt_browser_process_state(
-        {
-            "pid": 0,
-            "cdp_port": 0,
-            "visibility": "projected",
-            "display": "",
-            "display_owned": False,
-            "display_owner": "",
-            "last_tab_url": str(snapshot.get("url") or current.get("last_tab_url") or CHATGPT_URL),
-        }
-    )
-    record_chatgpt_browser_state(
-        group_id,
-        actor_id,
-        {
-            "last_tab_url": str(snapshot.get("url") or actor_state.get("last_tab_url") or current.get("last_tab_url") or CHATGPT_URL),
+            "last_error": "",
         },
     )
 
@@ -258,10 +262,6 @@ def _close_stale_starting_surface(group_id: str, actor_id: str, surface: dict[st
         _MANAGER.close(key=_session_key(group_id, actor_id))
     except Exception:
         pass
-    try:
-        close_chatgpt_browser_session(group_id, actor_id)
-    except Exception:
-        pass
     return _MANAGER.info(key=_session_key(group_id, actor_id))
 
 
@@ -285,6 +285,59 @@ def _adoptable_shared_browser_state(group_id: str, actor_id: str) -> dict[str, A
     return {**state, "profile_dir": str(expected_profile), "cdp_port": port}
 
 
+def _ensure_shared_browser_host(
+    *,
+    group_id: str,
+    actor_id: str,
+    width: int,
+    height: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    with _HOST_WRITE_LOCK:
+        return _ensure_shared_browser_host_locked(
+            group_id=group_id, actor_id=actor_id, width=width, height=height
+        )
+
+
+def _ensure_shared_browser_host_locked(
+    *,
+    group_id: str,
+    actor_id: str,
+    width: int,
+    height: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    adopt_state = _adoptable_shared_browser_state(group_id, actor_id)
+    if adopt_state:
+        return adopt_state, {}
+
+    host = _MANAGER.info(key=_HOST_SESSION_KEY)
+    if bool(host.get("active")) and str(host.get("state") or "").strip() == "ready":
+        _record_shared_browser_process(group_id, actor_id, host)
+        adopt_state = _adoptable_shared_browser_state(group_id, actor_id)
+        if adopt_state:
+            return adopt_state, host
+
+    if bool(host.get("active")):
+        try:
+            _MANAGER.close(key=_HOST_SESSION_KEY)
+        except Exception:
+            pass
+    _close_prior_browser_state(group_id, actor_id)
+    profile_dir = chatgpt_browser_profile_dir(group_id, actor_id)
+    host = _MANAGER.open(
+        key=_HOST_SESSION_KEY,
+        profile_dir=profile_dir,
+        url=CHATGPT_URL,
+        width=width,
+        height=height,
+        headless=False,
+        channel_candidates=_CHANNEL_CANDIDATES,
+        system_profile_subdir="",
+        require_system_browser_cdp=True,
+    )
+    _record_shared_browser_process(group_id, actor_id, host)
+    return _adoptable_shared_browser_state(group_id, actor_id), host
+
+
 def open_web_model_chatgpt_browser_session(
     *,
     group_id: str,
@@ -301,9 +354,23 @@ def open_web_model_chatgpt_browser_session(
 
     profile_dir = chatgpt_browser_profile_dir(group_id, actor_id)
     start_url = _open_url_for_actor(group_id, actor_id)
-    adopt_state = _adoptable_shared_browser_state(group_id, actor_id)
+    adopt_state, host_state = _ensure_shared_browser_host(
+        group_id=group_id,
+        actor_id=actor_id,
+        width=width,
+        height=height,
+    )
     if not adopt_state:
-        _close_prior_browser_state(group_id, actor_id)
+        failure = dict(host_state or {})
+        if not failure:
+            failure = {
+                "active": False,
+                "state": "failed",
+                "message": "Shared ChatGPT browser host is unavailable.",
+                "error": {"code": "web_model_browser_host_unavailable", "message": "shared browser host unavailable"},
+            }
+        _record_projected_browser_state(group_id, actor_id, failure)
+        return failure
     state = _MANAGER.open(
         key=_session_key(group_id, actor_id),
         profile_dir=profile_dir,
@@ -316,22 +383,11 @@ def open_web_model_chatgpt_browser_session(
         require_system_browser_cdp=True,
         existing_cdp_port=int(adopt_state.get("cdp_port") or 0),
         existing_browser_metadata=adopt_state,
+        page_tag=_page_tag(group_id, actor_id),
     )
-    if adopt_state and str(state.get("state") or "").strip() == "failed":
-        _close_prior_browser_state(group_id, actor_id)
-        state = _MANAGER.open(
-            key=_session_key(group_id, actor_id),
-            profile_dir=profile_dir,
-            url=start_url,
-            width=width,
-            height=height,
-            headless=False,
-            channel_candidates=_CHANNEL_CANDIDATES,
-            system_profile_subdir="",
-            require_system_browser_cdp=True,
-        )
     _record_projected_browser_state(group_id, actor_id, state)
-    ensure_web_model_browser_recovery_watcher(group_id, actor_id)
+    if bool(state.get("active")) and str(state.get("state") or "").strip() == "ready":
+        ensure_web_model_browser_recovery_watcher(group_id, actor_id)
     return state
 
 
@@ -375,7 +431,7 @@ def schedule_web_model_chatgpt_browser_session_warmup(
 
     def _worker() -> None:
         try:
-            with _SESSION_WRITE_LOCK:
+            with _session_write_lock(gid, aid):
                 result = open_web_model_chatgpt_browser_session(
                     group_id=gid,
                     actor_id=aid,
@@ -429,7 +485,7 @@ def submit_prompt_via_web_model_chatgpt_browser_session(
     new_chat_bind_timeout_seconds: float = 20.0,
     attachment_path: str = "",
 ) -> dict[str, Any]:
-    with _SESSION_WRITE_LOCK:
+    with _session_write_lock(group_id, actor_id):
         return _submit_prompt_via_web_model_chatgpt_browser_session_locked(
             group_id=group_id,
             actor_id=actor_id,
@@ -518,7 +574,8 @@ def reload_web_model_chatgpt_browser_session(
     target_url: str = "",
     timeout_seconds: float = 35.0,
 ) -> dict[str, Any]:
-    acquired = _SESSION_WRITE_LOCK.acquire(blocking=False)
+    session_lock = _session_write_lock(group_id, actor_id)
+    acquired = session_lock.acquire(blocking=False)
     if not acquired:
         return {
             "ok": False,
@@ -533,7 +590,7 @@ def reload_web_model_chatgpt_browser_session(
             timeout_seconds=timeout_seconds,
         )
     finally:
-        _SESSION_WRITE_LOCK.release()
+        session_lock.release()
 
 
 def _reload_web_model_chatgpt_browser_session_locked(
@@ -580,25 +637,28 @@ def _reload_web_model_chatgpt_browser_session_locked(
 
 
 def close_web_model_chatgpt_browser_session(*, group_id: str, actor_id: str) -> dict[str, Any]:
+    """Close only one actor tab/session while preserving the shared browser host."""
     stop_web_model_browser_recovery_watcher(group_id, actor_id)
-    before = _MANAGER.info(key=_session_key(group_id, actor_id))
-    result = _MANAGER.close(key=_session_key(group_id, actor_id))
-    try:
-        close_chatgpt_browser_session(group_id, actor_id)
-    except Exception:
-        _clear_projected_browser_state_if_matching(group_id, actor_id, before)
-    return result
+    return _MANAGER.close(key=_session_key(group_id, actor_id))
 
 
 def clear_web_model_chatgpt_browser_actor_runtime(*, group_id: str, actor_id: str) -> None:
-    """Drop actor binding/delivery state while keeping the global ChatGPT page alive."""
+    """Drop one actor tab/binding state while keeping the shared ChatGPT host alive."""
     stop_web_model_browser_recovery_watcher(group_id, actor_id)
+    try:
+        _MANAGER.close(key=_session_key(group_id, actor_id))
+    except Exception:
+        pass
     reset_chatgpt_browser_actor_runtime_state(group_id, actor_id)
 
 
 def close_all_web_model_chatgpt_browser_sessions() -> None:
     stop_all_web_model_browser_recovery_watchers()
     _MANAGER.close_all()
+    try:
+        close_chatgpt_browser_session("", "")
+    except Exception:
+        pass
 
 
 def can_attach_web_model_chatgpt_browser_socket(*, group_id: str, actor_id: str):

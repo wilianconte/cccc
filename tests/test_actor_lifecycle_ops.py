@@ -942,6 +942,24 @@ class TestActorLifecycleOps(unittest.TestCase):
                 },
             )
             self.assertTrue(add.ok, getattr(add, "error", None))
+            add_second, _ = self._call(
+                "actor_add",
+                {
+                    "group_id": group_id,
+                    "actor_id": "peer2",
+                    "title": "Second Web Model",
+                    "runtime": "web_model",
+                    "runner": "headless",
+                    "submit": "none",
+                    "by": "user",
+                },
+            )
+            self.assertTrue(add_second.ok, getattr(add_second, "error", None))
+            record_chatgpt_browser_state(
+                group_id,
+                "peer2",
+                {"conversation_url": "https://chatgpt.com/c/peer2-chat"},
+            )
             state_after_add = read_chatgpt_browser_state(group_id, "peer1")
             self.assertEqual(state_after_add.get("conversation_url"), "")
             self.assertEqual(state_after_add.get("bootstrap_seed_delivered_at"), "")
@@ -972,6 +990,11 @@ class TestActorLifecycleOps(unittest.TestCase):
             self.assertEqual(state_after_remove.get("bootstrap_seed_digest"), "")
             self.assertEqual(state_after_remove.get("last_turn_id"), "")
             self.assertEqual(state_after_remove.get("last_event_ids"), [])
+            state_peer2 = read_chatgpt_browser_state(group_id, "peer2")
+            self.assertEqual(
+                state_peer2.get("conversation_url"),
+                "https://chatgpt.com/c/peer2-chat",
+            )
             self.assertTrue(marker.exists())
         finally:
             cleanup()

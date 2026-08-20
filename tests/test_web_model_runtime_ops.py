@@ -481,6 +481,57 @@ class TestWebModelRuntimeOps(unittest.TestCase):
         finally:
             cleanup()
 
+    def test_directed_send_is_visible_only_to_target_web_model_actor(self) -> None:
+        from cccc.daemon.runner_state_ops import write_headless_state
+        from cccc.kernel.actors import add_actor
+
+        _, cleanup = self._with_home()
+        try:
+            group = self._create_group_with_actor()
+            add_actor(
+                group,
+                actor_id="peer2",
+                title="Second Web Model",
+                runtime="web_model",
+                runner="headless",
+            )
+            write_headless_state(group.group_id, "peer2")
+
+            with (
+                patch(
+                    "cccc.daemon.messaging.chat_delivery_ops.web_model_browser_delivery_enabled",
+                    return_value=False,
+                ),
+            ):
+                send, _ = self._call(
+                    "send",
+                    {
+                        "group_id": group.group_id,
+                        "by": "user",
+                        "text": "for peer2 only",
+                        "to": ["peer2"],
+                    },
+                )
+            self.assertTrue(send.ok, getattr(send, "error", None))
+
+            first, _ = self._call(
+                "web_model_runtime_wait_next_turn",
+                {"group_id": group.group_id, "actor_id": "peer1"},
+            )
+            second, _ = self._call(
+                "web_model_runtime_wait_next_turn",
+                {"group_id": group.group_id, "actor_id": "peer2"},
+            )
+            self.assertTrue(first.ok, getattr(first, "error", None))
+            self.assertTrue(second.ok, getattr(second, "error", None))
+            self.assertEqual((first.result or {}).get("status"), "idle")
+            self.assertEqual((second.result or {}).get("status"), "work_available")
+            turn = (second.result or {}).get("turn") or {}
+            self.assertEqual(turn.get("actor_id"), "peer2")
+            self.assertIn("for peer2 only", str(turn.get("coalesced_text") or ""))
+        finally:
+            cleanup()
+
     def test_send_to_web_model_actor_does_not_add_duplicate_headless_notify(self) -> None:
         _, cleanup = self._with_home()
         try:

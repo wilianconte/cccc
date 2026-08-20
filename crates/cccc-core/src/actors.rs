@@ -89,6 +89,11 @@ pub fn add(group: &mut GroupDoc, mut actor: Actor) -> io::Result<Actor> {
         ));
     }
     actor.role = None;
+    if actor.runtime == cccc_contracts::ActorRuntime::WebModel {
+        actor.runner = cccc_contracts::RunnerKind::Headless;
+        actor.command.clear();
+        actor.submit = cccc_contracts::ActorSubmit::None;
+    }
     actor.capability_autoload = dedupe(actor.capability_autoload);
     actor.capability_hidden = dedupe(actor.capability_hidden);
     actor.updated_at = utc_now();
@@ -122,6 +127,7 @@ pub fn update(
     if actor.runtime == cccc_contracts::ActorRuntime::WebModel {
         actor.runner = cccc_contracts::RunnerKind::Headless;
         actor.command.clear();
+        actor.submit = cccc_contracts::ActorSubmit::None;
     }
     group.actors[index] = actor.clone();
     actor.role = effective_role(group, actor_id);

@@ -487,6 +487,35 @@ class _ProjectedVncServer:
         _terminate_process(self.proc)
 
 
+_PROJECTED_PAGE_TAG_KEY = "cccc_projected_browser_page_tag"
+
+
+def _page_projected_tag(page: Any) -> str:
+    try:
+        return str(
+            page.evaluate(
+                "key => sessionStorage.getItem(key) || ''",
+                _PROJECTED_PAGE_TAG_KEY,
+            )
+            or ""
+        ).strip()
+    except Exception:
+        return ""
+
+
+def _set_page_projected_tag(page: Any, page_tag: str) -> None:
+    normalized = str(page_tag or "").strip()
+    if not normalized:
+        return
+    try:
+        page.evaluate(
+            "([key, value]) => sessionStorage.setItem(key, value)",
+            [_PROJECTED_PAGE_TAG_KEY, normalized],
+        )
+    except Exception:
+        pass
+
+
 def _page_urls_from_context(context: Any) -> list[str]:
     urls: list[str] = []
     try:
@@ -585,6 +614,8 @@ class PlaywrightProjectedRuntime:
         cleanup_callbacks: Iterable[Any] = (),
         metadata: dict[str, Any] | None = None,
         close_context_on_close: bool = True,
+        close_page_on_close: bool = False,
+        page_tag: str = "",
     ) -> None:
         self._lock = threading.RLock()
         self._playwright_cm = playwright_cm
@@ -597,6 +628,8 @@ class PlaywrightProjectedRuntime:
         self.metadata = dict(metadata or {})
         self._cleanup_callbacks = list(cleanup_callbacks or [])
         self._close_context_on_close = bool(close_context_on_close)
+        self._close_page_on_close = bool(close_page_on_close)
+        self._page_tag = str(page_tag or "").strip()
         self._page_history: list[Any] = []
         self._known_page_ids: set[int] = set()
         self._screencast_active = False
@@ -773,6 +806,16 @@ class PlaywrightProjectedRuntime:
     def _handle_new_page(self, page: Any) -> None:
         if page is None:
             return
+        if self._page_tag:
+            projected_tag = _page_projected_tag(page)
+            if projected_tag != self._page_tag:
+                try:
+                    opener = page.opener()
+                except Exception:
+                    opener = None
+                if opener is not self.page:
+                    return
+                _set_page_projected_tag(page, self._page_tag)
         try:
             page.wait_for_load_state("domcontentloaded", timeout=15000)
         except Exception:
@@ -876,6 +919,12 @@ class PlaywrightProjectedRuntime:
                 self._cdp.detach()
         except Exception:
             pass
+        if self._close_page_on_close:
+            try:
+                if self._page is not None and self._is_page_live(self._page):
+                    self._page.close()
+            except Exception:
+                pass
         if self._close_context_on_close:
             try:
                 if self._context is not None:
@@ -906,6 +955,7 @@ def launch_projected_browser_runtime(
     require_system_browser_cdp: bool = False,
     existing_cdp_port: int = 0,
     existing_browser_metadata: dict[str, Any] | None = None,
+    page_tag: str = "",
     startup_metadata_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> PlaywrightProjectedRuntime:
     sync_playwright = ensure_sync_playwright()
@@ -944,14 +994,23 @@ def launch_projected_browser_runtime(
             _ = seed_context_with_storage_state(context, seed_storage_state)
             pages = list(getattr(context, "pages", []) or [])
             target_url = str(url or "").strip()
+            normalized_page_tag = str(page_tag or "").strip()
             page = None
-            if target_url:
+            if normalized_page_tag:
+                page = next(
+                    (item for item in pages if _page_projected_tag(item) == normalized_page_tag),
+                    None,
+                )
+                if page is None:
+                    page = context.new_page()
+            elif target_url:
                 page = next((item for item in pages if str(getattr(item, "url", "") or "").strip() == target_url), None)
             if page is None:
                 page = pages[0] if pages else context.new_page()
             page.set_viewport_size({"width": int(width), "height": int(height)})
             if target_url and str(getattr(page, "url", "") or "").strip() != target_url:
                 page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+            _set_page_projected_tag(page, normalized_page_tag)
             cdp_session = context.new_cdp_session(page)
             try:
                 cdp_session.send("Page.enable")
@@ -968,6 +1027,8 @@ def launch_projected_browser_runtime(
                 metadata=metadata,
                 cleanup_callbacks=cleanup_callbacks,
                 close_context_on_close=False,
+                close_page_on_close=bool(normalized_page_tag),
+                page_tag=normalized_page_tag,
             )
         except Exception:
             try:
@@ -1055,6 +1116,7 @@ def launch_projected_browser_runtime(
                 pages = list(getattr(context, "pages", []) or [])
                 page = pages[0] if pages else context.new_page()
                 page.set_viewport_size({"width": int(width), "height": int(height)})
+                _set_page_projected_tag(page, page_tag)
                 cdp_session = context.new_cdp_session(page)
                 try:
                     cdp_session.send("Page.enable")
@@ -1080,6 +1142,7 @@ def launch_projected_browser_runtime(
                         "display_owner": display_owner,
                     },
                     cleanup_callbacks=[lambda proc=proc: _terminate_process(proc), *cleanup_callbacks],
+                    page_tag=str(page_tag or "").strip(),
                 )
             except Exception:
                 _terminate_process(proc)
@@ -1113,6 +1176,7 @@ def launch_projected_browser_runtime(
         pages = list(getattr(context, "pages", []) or [])
         page = pages[0] if pages else context.new_page()
         page.set_viewport_size({"width": int(width), "height": int(height)})
+        _set_page_projected_tag(page, page_tag)
         cdp_session = context.new_cdp_session(page)
         try:
             cdp_session.send("Page.enable")
@@ -1143,6 +1207,7 @@ def launch_projected_browser_runtime(
                 "display_owner": display_owner,
             },
             cleanup_callbacks=cleanup_callbacks,
+            page_tag=str(page_tag or "").strip(),
         )
 
     normalized_candidates: list[str | None] = []
@@ -1206,6 +1271,7 @@ class ProjectedBrowserSession:
         require_system_browser_cdp: bool = False,
         existing_cdp_port: int = 0,
         existing_browser_metadata: dict[str, Any] | None = None,
+        page_tag: str = "",
     ) -> None:
         self.session_key = str(session_key or "").strip()
         self.profile_dir = Path(profile_dir)
@@ -1218,6 +1284,7 @@ class ProjectedBrowserSession:
         self.require_system_browser_cdp = bool(require_system_browser_cdp)
         self.existing_cdp_port = int(existing_cdp_port or 0)
         self.existing_browser_metadata = dict(existing_browser_metadata or {})
+        self.page_tag = str(page_tag or "").strip()
         self._lock = threading.Lock()
         self._frame_cond = threading.Condition(self._lock)
         self._commands: "queue.Queue[tuple[str, dict[str, Any], Optional[queue.Queue[dict[str, Any]]]]]" = queue.Queue()
@@ -1612,6 +1679,7 @@ class ProjectedBrowserSession:
                 require_system_browser_cdp=self.require_system_browser_cdp,
                 existing_cdp_port=self.existing_cdp_port,
                 existing_browser_metadata=self.existing_browser_metadata,
+                page_tag=self.page_tag,
                 startup_metadata_callback=self._record_startup_metadata,
             )
             with self._lock:
@@ -1996,6 +2064,7 @@ class ProjectedBrowserSessionManager:
         require_system_browser_cdp: bool = False,
         existing_cdp_port: int = 0,
         existing_browser_metadata: dict[str, Any] | None = None,
+        page_tag: str = "",
     ) -> dict[str, Any]:
         normalized_key = str(key or "").strip()
         replacement = ProjectedBrowserSession(
@@ -2010,6 +2079,7 @@ class ProjectedBrowserSessionManager:
             require_system_browser_cdp=require_system_browser_cdp,
             existing_cdp_port=existing_cdp_port,
             existing_browser_metadata=existing_browser_metadata,
+            page_tag=page_tag,
         )
         replacement.set_seed_storage_state(seed_storage_state)
         previous: Optional[ProjectedBrowserSession] = None

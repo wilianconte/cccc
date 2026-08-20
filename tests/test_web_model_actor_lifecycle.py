@@ -60,6 +60,7 @@ class TestWebModelActorLifecycle(unittest.TestCase):
             self.assertEqual(actor.get("runtime"), "web_model")
             self.assertEqual(actor.get("runner"), "headless")
             self.assertEqual(actor.get("command"), [])
+            self.assertEqual(actor.get("submit"), "none")
             self.assertTrue(bool((add.result or {}).get("running")))
             self.assertTrue(headless_state_running(group_id, "webpeer"))
 
@@ -76,7 +77,7 @@ class TestWebModelActorLifecycle(unittest.TestCase):
         finally:
             cleanup()
 
-    def test_chatgpt_web_model_actor_is_singleton_per_home(self) -> None:
+    def test_multiple_chatgpt_web_model_actors_can_coexist_per_home(self) -> None:
         home, cleanup = self._with_home()
         try:
             root_one = Path(home) / "repo-one"
@@ -107,13 +108,16 @@ class TestWebModelActorLifecycle(unittest.TestCase):
                     "title": "Second ChatGPT Web Model",
                     "runtime": "web_model",
                     "runner": "headless",
+                    "submit": "none",
                     "by": "user",
                 },
             )
-            self.assertFalse(second.ok)
-            self.assertEqual(second.error.code, "actor_add_failed")
-            self.assertIn("limited to one actor", second.error.message)
-            self.assertIn(group_one, second.error.message)
+            self.assertTrue(second.ok, getattr(second, "error", None))
+            actor = (second.result or {}).get("actor") or {}
+            self.assertEqual(actor.get("id"), "chatgpt-web-2")
+            self.assertEqual(actor.get("runtime"), "web_model")
+            self.assertEqual(actor.get("runner"), "headless")
+            self.assertEqual(actor.get("submit"), "none")
         finally:
             cleanup()
 
@@ -287,7 +291,7 @@ class TestWebModelActorLifecycle(unittest.TestCase):
         finally:
             cleanup()
 
-    def test_actor_update_to_chatgpt_web_model_is_singleton_guarded(self) -> None:
+    def test_actor_update_to_chatgpt_web_model_can_coexist_with_existing_actor(self) -> None:
         home, cleanup = self._with_home()
         try:
             root_one = Path(home) / "repo-one"
@@ -332,10 +336,11 @@ class TestWebModelActorLifecycle(unittest.TestCase):
                     "by": "user",
                 },
             )
-            self.assertFalse(update.ok)
-            self.assertEqual(update.error.code, "actor_update_failed")
-            self.assertIn("limited to one actor", update.error.message)
-            self.assertIn(group_one, update.error.message)
+            self.assertTrue(update.ok, getattr(update, "error", None))
+            actor = (update.result or {}).get("actor") or {}
+            self.assertEqual(actor.get("id"), "peer1")
+            self.assertEqual(actor.get("runtime"), "web_model")
+            self.assertEqual(actor.get("runner"), "headless")
         finally:
             cleanup()
 

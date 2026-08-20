@@ -2126,6 +2126,109 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
         finally:
             cleanup()
 
+    def test_two_actor_targets_and_new_chat_state_are_isolated(self) -> None:
+        from cccc.daemon.actors import web_model_browser_session
+        from cccc.kernel.group import load_group
+        from cccc.ports.web_model_browser_sidecar import (
+            read_chatgpt_browser_state,
+            record_chatgpt_browser_state,
+        )
+
+        home, cleanup = self._with_home()
+        try:
+            group_id = "g-isolated"
+            group_dir = Path(home) / "groups" / group_id
+            group_dir.mkdir(parents=True)
+            (group_dir / "group.yaml").write_text(
+                "\n".join(
+                    [
+                        "v: 1",
+                        f"group_id: {group_id}",
+                        "title: Isolated web model targets",
+                        "actors: []",
+                        "web_model_browser_targets: {}",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            web_model_browser_session.prepare_web_model_chatgpt_new_conversation(
+                group_id=group_id,
+                actor_id="web-a",
+                project_url="https://chatgpt.com/g/g-p-a/project",
+            )
+            web_model_browser_session.prepare_web_model_chatgpt_new_conversation(
+                group_id=group_id,
+                actor_id="web-b",
+                project_url="https://chatgpt.com/g/g-p-b/project",
+            )
+            record_chatgpt_browser_state(
+                group_id,
+                "web-a",
+                {
+                    "conversation_url": "https://chatgpt.com/g/g-p-a/c/chat-a",
+                    "pending_new_chat_bind": False,
+                    "new_chat_bound_at": "2026-08-20T03:00:00Z",
+                },
+            )
+
+            state_a = read_chatgpt_browser_state(group_id, "web-a")
+            state_b = read_chatgpt_browser_state(group_id, "web-b")
+            self.assertEqual(state_a.get("conversation_url"), "https://chatgpt.com/g/g-p-a/c/chat-a")
+            self.assertFalse(state_a.get("pending_new_chat_bind"))
+            self.assertEqual(state_b.get("conversation_url"), "")
+            self.assertTrue(state_b.get("pending_new_chat_bind"))
+            self.assertEqual(state_b.get("pending_new_chat_url"), "https://chatgpt.com/g/g-p-b/project")
+
+            group = load_group(group_id)
+            self.assertIsNotNone(group)
+            targets = group.doc.get("web_model_browser_targets") or {}
+            self.assertEqual(targets["web-a"]["url"], "https://chatgpt.com/g/g-p-a/c/chat-a")
+            self.assertEqual(targets["web-b"]["url"], "https://chatgpt.com/g/g-p-b/project")
+        finally:
+            cleanup()
+
+    def test_actor_failure_does_not_clear_shared_host_or_other_actor_binding(self) -> None:
+        from cccc.daemon.actors import web_model_browser_session
+        from cccc.ports.web_model_browser_sidecar import (
+            read_chatgpt_browser_process_state,
+            read_chatgpt_browser_state,
+            record_chatgpt_browser_process_state,
+            record_chatgpt_browser_state,
+        )
+
+        _, cleanup = self._with_home()
+        try:
+            record_chatgpt_browser_process_state(
+                {"cdp_port": 9222, "pid": 1234, "visibility": "projected"}
+            )
+            record_chatgpt_browser_state(
+                "g-test", "web-a", {"conversation_url": "https://chatgpt.com/c/a"}
+            )
+            web_model_browser_session._record_projected_browser_state(
+                "g-test",
+                "web-b",
+                {
+                    "state": "failed",
+                    "message": "actor B failed",
+                    "error": {"message": "actor B failed"},
+                    "metadata": {"cdp_port": 9222},
+                },
+            )
+
+            self.assertEqual(read_chatgpt_browser_process_state().get("cdp_port"), 9222)
+            self.assertEqual(
+                read_chatgpt_browser_state("g-test", "web-a").get("conversation_url"),
+                "https://chatgpt.com/c/a",
+            )
+            self.assertEqual(
+                read_chatgpt_browser_state("g-test", "web-b").get("last_error"),
+                "actor B failed",
+            )
+        finally:
+            cleanup()
+
     def test_resolve_pending_chatgpt_conversation_binds_from_pending_state_url(
         self,
     ) -> None:
@@ -2378,35 +2481,63 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
 
     def test_projected_chatgpt_session_requires_system_browser_cdp(self) -> None:
         from cccc.daemon.actors import web_model_browser_session
+        from cccc.ports import web_model_browser_sidecar as sidecar
 
         _, cleanup = self._with_home()
         try:
+            profile_dir = sidecar.chatgpt_browser_profile_dir("g-test", "peer1")
+            host = {
+                "active": True,
+                "state": "ready",
+                "url": "https://chatgpt.com/",
+                "metadata": {
+                    "cdp_port": 9333,
+                    "pid": 4321,
+                    "profile_dir": str(profile_dir),
+                    "display": ":123",
+                    "display_owned": True,
+                    "display_owner": "cccc_xvfb",
+                },
+            }
+            actor = {**host, "url": "https://chatgpt.com/g/g-p-test/project"}
             with (
                 patch.object(
                     web_model_browser_session._MANAGER,
+                    "info",
+                    return_value={"active": False, "state": "idle"},
+                ),
+                patch.object(
+                    web_model_browser_session._MANAGER,
                     "open",
-                    return_value={"active": True, "metadata": {}},
+                    side_effect=[host, actor],
                 ) as open_session,
+                patch.object(web_model_browser_session, "_wait_cdp_endpoint", return_value=True),
                 patch.object(
                     web_model_browser_session,
                     "close_chatgpt_browser_session",
                     return_value={"active": False},
                 ) as close_browser,
+                patch.object(
+                    web_model_browser_session,
+                    "ensure_web_model_browser_recovery_watcher",
+                    return_value=True,
+                ),
             ):
-                web_model_browser_session.open_web_model_chatgpt_browser_session(
-                    group_id="g-test",
-                    actor_id="peer1",
-                    width=1280,
-                    height=800,
+                result = web_model_browser_session.open_web_model_chatgpt_browser_session(
+                    group_id="g-test", actor_id="peer1", width=1280, height=800
                 )
 
-            kwargs = open_session.call_args.kwargs
-            self.assertEqual(kwargs.get("key"), "chatgpt_web")
-            self.assertEqual(
-                tuple(kwargs.get("channel_candidates") or ()), ("chrome", "msedge")
-            )
-            self.assertEqual(kwargs.get("system_profile_subdir"), "")
-            self.assertEqual(kwargs.get("require_system_browser_cdp"), True)
+            self.assertEqual(result, actor)
+            self.assertEqual(open_session.call_count, 2)
+            host_kwargs = open_session.call_args_list[0].kwargs
+            actor_kwargs = open_session.call_args_list[1].kwargs
+            self.assertEqual(host_kwargs.get("key"), "chatgpt_web_host")
+            self.assertEqual(tuple(host_kwargs.get("channel_candidates") or ()), ("chrome", "msedge"))
+            self.assertEqual(host_kwargs.get("system_profile_subdir"), "")
+            self.assertEqual(host_kwargs.get("require_system_browser_cdp"), True)
+            self.assertEqual(actor_kwargs.get("key"), "chatgpt_web:g-test:peer1")
+            self.assertEqual(actor_kwargs.get("existing_cdp_port"), 9333)
+            self.assertEqual(actor_kwargs.get("page_tag"), "web_model:g-test:peer1")
             close_browser.assert_called_once_with("g-test", "peer1")
         finally:
             cleanup()
@@ -2425,16 +2556,27 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                     "last_tab_url": "https://chatgpt.com/",
                 },
             )
+            adopt = {"cdp_port": 9222, "pid": 1234}
             with (
                 patch.object(
                     web_model_browser_session._MANAGER,
+                    "info",
+                    return_value={"active": False, "state": "idle"},
+                ),
+                patch.object(
+                    web_model_browser_session,
+                    "_ensure_shared_browser_host",
+                    return_value=(adopt, {}),
+                ),
+                patch.object(
+                    web_model_browser_session._MANAGER,
                     "open",
-                    return_value={"active": True, "metadata": {}},
+                    return_value={"active": True, "state": "ready", "metadata": {"cdp_port": 9222}},
                 ) as open_session,
                 patch.object(
                     web_model_browser_session,
-                    "close_chatgpt_browser_session",
-                    return_value={"active": False},
+                    "ensure_web_model_browser_recovery_watcher",
+                    return_value=True,
                 ),
             ):
                 web_model_browser_session.open_web_model_chatgpt_browser_session(
@@ -2444,10 +2586,10 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                     height=800,
                 )
 
-            self.assertEqual(
-                open_session.call_args.kwargs.get("url"),
-                "https://chatgpt.com/c/bound-chat",
-            )
+            actor_kwargs = open_session.call_args.kwargs
+            self.assertEqual(actor_kwargs.get("url"), "https://chatgpt.com/c/bound-chat")
+            self.assertEqual(actor_kwargs.get("key"), "chatgpt_web:g-test:peer1")
+            self.assertEqual(actor_kwargs.get("page_tag"), "web_model:g-test:peer1")
         finally:
             cleanup()
 
@@ -2468,16 +2610,27 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                     "last_tab_url": "https://chatgpt.com/c/old-chat",
                 },
             )
+            adopt = {"cdp_port": 9222, "pid": 1234}
             with (
                 patch.object(
                     web_model_browser_session._MANAGER,
+                    "info",
+                    return_value={"active": False, "state": "idle"},
+                ),
+                patch.object(
+                    web_model_browser_session,
+                    "_ensure_shared_browser_host",
+                    return_value=(adopt, {}),
+                ),
+                patch.object(
+                    web_model_browser_session._MANAGER,
                     "open",
-                    return_value={"active": True, "metadata": {}},
+                    return_value={"active": True, "state": "ready", "metadata": {"cdp_port": 9222}},
                 ) as open_session,
                 patch.object(
                     web_model_browser_session,
-                    "close_chatgpt_browser_session",
-                    return_value={"active": False},
+                    "ensure_web_model_browser_recovery_watcher",
+                    return_value=True,
                 ),
             ):
                 web_model_browser_session.open_web_model_chatgpt_browser_session(
@@ -2487,9 +2640,10 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                     height=800,
                 )
 
-            self.assertEqual(
-                open_session.call_args.kwargs.get("url"), "https://chatgpt.com/"
-            )
+            actor_kwargs = open_session.call_args.kwargs
+            self.assertEqual(actor_kwargs.get("url"), "https://chatgpt.com/")
+            self.assertEqual(actor_kwargs.get("key"), "chatgpt_web:g-test:peer1")
+            self.assertEqual(actor_kwargs.get("page_tag"), "web_model:g-test:peer1")
         finally:
             cleanup()
 
@@ -2509,16 +2663,27 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                     "last_tab_url": "https://chatgpt.com/c/old-chat",
                 },
             )
+            adopt = {"cdp_port": 9222, "pid": 1234}
             with (
                 patch.object(
                     web_model_browser_session._MANAGER,
+                    "info",
+                    return_value={"active": False, "state": "idle"},
+                ),
+                patch.object(
+                    web_model_browser_session,
+                    "_ensure_shared_browser_host",
+                    return_value=(adopt, {}),
+                ),
+                patch.object(
+                    web_model_browser_session._MANAGER,
                     "open",
-                    return_value={"active": True, "metadata": {}},
+                    return_value={"active": True, "state": "ready", "metadata": {"cdp_port": 9222}},
                 ) as open_session,
                 patch.object(
                     web_model_browser_session,
-                    "close_chatgpt_browser_session",
-                    return_value={"active": False},
+                    "ensure_web_model_browser_recovery_watcher",
+                    return_value=True,
                 ),
             ):
                 web_model_browser_session.open_web_model_chatgpt_browser_session(
@@ -2528,9 +2693,10 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                     height=800,
                 )
 
-            self.assertEqual(
-                open_session.call_args.kwargs.get("url"), "https://chatgpt.com/"
-            )
+            actor_kwargs = open_session.call_args.kwargs
+            self.assertEqual(actor_kwargs.get("url"), "https://chatgpt.com/")
+            self.assertEqual(actor_kwargs.get("key"), "chatgpt_web:g-test:peer1")
+            self.assertEqual(actor_kwargs.get("page_tag"), "web_model:g-test:peer1")
         finally:
             cleanup()
 
@@ -2578,9 +2744,7 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
         finally:
             cleanup()
 
-    def test_projected_chatgpt_failed_startup_does_not_persist_dead_cdp_metadata(
-        self,
-    ) -> None:
+    def test_projected_chatgpt_actor_failed_startup_preserves_shared_process(self) -> None:
         from cccc.daemon.actors import web_model_browser_session
         from cccc.ports import web_model_browser_sidecar as sidecar
 
@@ -2590,35 +2754,28 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                 {
                     "pid": 1234,
                     "cdp_port": 9222,
-                    "profile_dir": str(
-                        sidecar.chatgpt_browser_profile_dir("g-test", "peer1")
-                    ),
+                    "profile_dir": str(sidecar.chatgpt_browser_profile_dir("g-test", "peer1")),
                     "visibility": "projected",
                     "last_tab_url": "https://chatgpt.com/",
                 }
             )
-
             web_model_browser_session._record_projected_browser_state(
                 "g-test",
                 "peer1",
                 {
                     "active": True,
                     "state": "failed",
-                    "url": "https://chatgpt.com/",
-                    "metadata": {
-                        "pid": 4321,
-                        "cdp_port": 9333,
-                        "profile_dir": str(
-                            sidecar.chatgpt_browser_profile_dir("g-test", "peer1")
-                        ),
-                    },
+                    "message": "actor tab failed",
+                    "error": {"message": "actor tab failed"},
+                    "metadata": {"pid": 4321, "cdp_port": 9333},
                 },
             )
 
-            state = sidecar.read_chatgpt_browser_process_state()
-            self.assertEqual(int(state.get("pid") or 0), 0)
-            self.assertEqual(int(state.get("cdp_port") or 0), 0)
-            self.assertEqual(str(state.get("visibility") or ""), "projected")
+            process = sidecar.read_chatgpt_browser_process_state()
+            actor = sidecar.read_chatgpt_browser_state("g-test", "peer1")
+            self.assertEqual(int(process.get("pid") or 0), 1234)
+            self.assertEqual(int(process.get("cdp_port") or 0), 9222)
+            self.assertEqual(actor.get("last_error"), "actor tab failed")
         finally:
             cleanup()
 
@@ -2653,9 +2810,7 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
         finally:
             cleanup()
 
-    def test_projected_chatgpt_session_closes_stale_starting_instance_before_open(
-        self,
-    ) -> None:
+    def test_projected_chatgpt_session_closes_stale_actor_without_closing_host(self) -> None:
         from cccc.daemon.actors import web_model_browser_session
 
         _, cleanup = self._with_home()
@@ -2673,6 +2828,7 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                 "url": "https://chatgpt.com/",
                 "metadata": {"cdp_port": 9333, "pid": 4321},
             }
+            adopt = {"cdp_port": 9333, "profile_dir": "/tmp/profile"}
             with (
                 patch.object(
                     web_model_browser_session._MANAGER,
@@ -2684,11 +2840,15 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                     "close",
                     return_value={"closed": True},
                 ) as close_manager,
+                patch.object(web_model_browser_session._MANAGER, "open", return_value=opened),
                 patch.object(
-                    web_model_browser_session._MANAGER, "open", return_value=opened
-                ) as open_session,
+                    web_model_browser_session,
+                    "_ensure_shared_browser_host",
+                    return_value=(adopt, {}),
+                ),
                 patch.object(
-                    web_model_browser_session, "close_chatgpt_browser_session"
+                    web_model_browser_session,
+                    "close_chatgpt_browser_session",
                 ) as close_browser,
                 patch.object(
                     web_model_browser_session,
@@ -2696,19 +2856,13 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                     return_value=True,
                 ),
             ):
-                result = (
-                    web_model_browser_session.open_web_model_chatgpt_browser_session(
-                        group_id="g-test",
-                        actor_id="peer1",
-                        width=1280,
-                        height=800,
-                    )
+                result = web_model_browser_session.open_web_model_chatgpt_browser_session(
+                    group_id="g-test", actor_id="peer1", width=1280, height=800
                 )
 
             self.assertEqual(result, opened)
-            close_manager.assert_called_once_with(key="chatgpt_web")
-            close_browser.assert_any_call("g-test", "peer1")
-            open_session.assert_called_once()
+            close_manager.assert_called_once_with(key="chatgpt_web:g-test:peer1")
+            close_browser.assert_not_called()
         finally:
             cleanup()
 
@@ -2784,9 +2938,7 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
         finally:
             cleanup()
 
-    def test_projected_chatgpt_session_does_not_adopt_unisolated_linux_process(
-        self,
-    ) -> None:
+    def test_projected_chatgpt_shared_host_replaces_unisolated_linux_process(self) -> None:
         from cccc.daemon.actors import web_model_browser_session
         from cccc.ports import web_model_browser_sidecar as sidecar
 
@@ -2800,60 +2952,46 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                     "profile_dir": str(profile_dir),
                     "visibility": "projected",
                     "browser_binary": "/usr/bin/google-chrome",
-                    "started_at": "2026-05-03T00:00:00Z",
                 }
             )
-            opened = {
+            host = {
                 "active": True,
                 "state": "ready",
                 "url": "https://chatgpt.com/",
-                "metadata": {"cdp_port": 9333, "pid": 4321, "display_owned": True},
+                "metadata": {"cdp_port": 9333, "pid": 4321},
             }
+            adopt = {"cdp_port": 9333, "pid": 4321, "profile_dir": str(profile_dir)}
             with (
                 patch.object(web_model_browser_session.sys, "platform", "linux"),
-                patch.object(
-                    web_model_browser_session._MANAGER,
-                    "info",
-                    return_value={"active": False, "state": "idle"},
-                ),
-                patch.object(
-                    web_model_browser_session, "_wait_cdp_endpoint", return_value=True
-                ),
-                patch.object(
-                    web_model_browser_session._MANAGER, "open", return_value=opened
-                ) as open_session,
-                patch.object(
-                    web_model_browser_session, "close_chatgpt_browser_session"
-                ) as close_browser,
-                patch.object(
-                    web_model_browser_session,
-                    "ensure_web_model_browser_recovery_watcher",
-                    return_value=True,
-                ),
+                patch.object(web_model_browser_session, "_adoptable_shared_browser_state", side_effect=[{}, adopt]),
+                patch.object(web_model_browser_session._MANAGER, "info", return_value={"active": False, "state": "idle"}),
+                patch.object(web_model_browser_session._MANAGER, "open", return_value=host) as open_session,
+                patch.object(web_model_browser_session, "close_chatgpt_browser_session") as close_browser,
             ):
-                result = (
-                    web_model_browser_session.open_web_model_chatgpt_browser_session(
-                        group_id="g-test",
-                        actor_id="peer1",
-                        width=1280,
-                        height=800,
-                    )
+                actual, surface = web_model_browser_session._ensure_shared_browser_host(
+                    group_id="g-test", actor_id="peer1", width=1280, height=800
                 )
 
-            self.assertEqual(result, opened)
-            self.assertEqual(open_session.call_args.kwargs.get("existing_cdp_port"), 0)
-            self.assertEqual(
-                open_session.call_args.kwargs.get("existing_browser_metadata"), {}
-            )
+            self.assertEqual(actual, adopt)
+            self.assertEqual(surface, host)
+            self.assertEqual(open_session.call_args.kwargs.get("key"), "chatgpt_web_host")
+            self.assertNotIn("existing_cdp_port", open_session.call_args.kwargs)
             close_browser.assert_called_once_with("g-test", "peer1")
         finally:
             cleanup()
 
-    def test_projected_chatgpt_session_is_global_across_actor_ids(self) -> None:
+    def test_projected_chatgpt_sessions_are_actor_scoped_on_shared_host(self) -> None:
         from cccc.daemon.actors import web_model_browser_session
 
         _, cleanup = self._with_home()
         try:
+            adopt = {"cdp_port": 9222, "profile_dir": "/tmp/profile"}
+            ready = {
+                "active": True,
+                "state": "ready",
+                "url": "https://chatgpt.com/",
+                "metadata": {"cdp_port": 9222},
+            }
             with (
                 patch.object(
                     web_model_browser_session._MANAGER,
@@ -2863,31 +3001,77 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                 patch.object(
                     web_model_browser_session._MANAGER,
                     "open",
-                    return_value={"active": True, "metadata": {}},
+                    return_value=ready,
                 ) as open_session,
                 patch.object(
                     web_model_browser_session,
-                    "close_chatgpt_browser_session",
-                    return_value={"active": False},
+                    "_ensure_shared_browser_host",
+                    return_value=(adopt, {}),
+                ),
+                patch.object(
+                    web_model_browser_session,
+                    "ensure_web_model_browser_recovery_watcher",
+                    return_value=True,
                 ),
             ):
                 web_model_browser_session.open_web_model_chatgpt_browser_session(
-                    group_id="g-one",
-                    actor_id="peer1",
-                    width=1280,
-                    height=800,
+                    group_id="g-one", actor_id="peer1", width=1280, height=800
                 )
                 web_model_browser_session.open_web_model_chatgpt_browser_session(
-                    group_id="g-two",
-                    actor_id="peer2",
-                    width=1280,
-                    height=800,
+                    group_id="g-two", actor_id="peer2", width=1280, height=800
                 )
 
             keys = [call.kwargs.get("key") for call in open_session.call_args_list]
-            self.assertEqual(keys, ["chatgpt_web", "chatgpt_web"])
+            tags = [call.kwargs.get("page_tag") for call in open_session.call_args_list]
+            self.assertEqual(keys, ["chatgpt_web:g-one:peer1", "chatgpt_web:g-two:peer2"])
+            self.assertEqual(tags, ["web_model:g-one:peer1", "web_model:g-two:peer2"])
+            self.assertEqual(
+                [call.kwargs.get("existing_cdp_port") for call in open_session.call_args_list],
+                [9222, 9222],
+            )
         finally:
             cleanup()
+
+    def test_projected_browser_write_locks_are_actor_scoped(self) -> None:
+        from cccc.daemon.actors import web_model_browser_session
+
+        first = web_model_browser_session._session_write_lock("g-one", "peer1")
+        first_again = web_model_browser_session._session_write_lock("g-one", "peer1")
+        second = web_model_browser_session._session_write_lock("g-one", "peer2")
+        self.assertIs(first, first_again)
+        self.assertIsNot(first, second)
+        self.assertTrue(first.acquire(blocking=False))
+        try:
+            self.assertTrue(second.acquire(blocking=False))
+            second.release()
+        finally:
+            first.release()
+
+    def test_closing_one_projected_actor_keeps_shared_host_and_other_actor(self) -> None:
+        from cccc.daemon.actors import web_model_browser_session
+
+        with (
+            patch.object(
+                web_model_browser_session._MANAGER,
+                "close",
+                return_value={"closed": True},
+            ) as close_manager,
+            patch.object(
+                web_model_browser_session,
+                "stop_web_model_browser_recovery_watcher",
+            ),
+            patch.object(
+                web_model_browser_session,
+                "close_chatgpt_browser_session",
+            ) as close_process,
+        ):
+            result = web_model_browser_session.close_web_model_chatgpt_browser_session(
+                group_id="g-one", actor_id="peer1"
+            )
+
+        self.assertEqual(result, {"closed": True})
+        close_manager.assert_called_once_with(key="chatgpt_web:g-one:peer1")
+        close_process.assert_not_called()
 
     def test_clear_web_model_actor_runtime_keeps_global_browser_open(self) -> None:
         from cccc.daemon.actors import web_model_browser_session
@@ -2928,7 +3112,7 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
         finally:
             cleanup()
 
-    def test_projected_chatgpt_close_also_closes_recorded_browser_process(self) -> None:
+    def test_projected_chatgpt_close_only_closes_actor_session(self) -> None:
         from cccc.daemon.actors import web_model_browser_session
 
         _, cleanup = self._with_home()
@@ -2936,29 +3120,22 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
             with (
                 patch.object(
                     web_model_browser_session._MANAGER,
-                    "info",
-                    return_value={"active": True, "metadata": {"cdp_port": 9222}},
-                ),
-                patch.object(
-                    web_model_browser_session._MANAGER,
                     "close",
                     return_value={"closed": True, "browser_surface": {"active": False}},
-                ),
+                ) as close_manager,
                 patch.object(
                     web_model_browser_session,
                     "close_chatgpt_browser_session",
                     return_value={"active": False},
                 ) as close_browser,
             ):
-                result = (
-                    web_model_browser_session.close_web_model_chatgpt_browser_session(
-                        group_id="g-test",
-                        actor_id="peer1",
-                    )
+                result = web_model_browser_session.close_web_model_chatgpt_browser_session(
+                    group_id="g-test", actor_id="peer1"
                 )
 
             self.assertTrue(result.get("closed"))
-            close_browser.assert_called_once_with("g-test", "peer1")
+            close_manager.assert_called_once_with(key="chatgpt_web:g-test:peer1")
+            close_browser.assert_not_called()
         finally:
             cleanup()
 
@@ -2976,7 +3153,7 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
                 raise AssertionError("busy lock should not be released by caller")
 
         with (
-            patch.object(web_model_browser_session, "_SESSION_WRITE_LOCK", BusyLock()),
+            patch.object(web_model_browser_session, "_session_write_lock", return_value=BusyLock()),
             patch.object(
                 web_model_browser_session._MANAGER,
                 "info",

@@ -4,7 +4,7 @@ use cccc_core::HomeLayout;
 use serde_json::{Map, Value, json};
 
 #[test]
-fn chatgpt_web_model_actor_is_singleton_across_groups() {
+fn chatgpt_web_model_actors_can_coexist_across_groups() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = HomeLayout::from_path(temp.path().join("rust-home")).expect("home");
     let first = call(&home, "group_create", json!({"title":"first"}));
@@ -16,47 +16,32 @@ fn chatgpt_web_model_actor_is_singleton_across_groups() {
         .as_str()
         .expect("second group id");
 
-    call(
+    let first_actor = call(
         &home,
         "actor_add",
-        json!({"group_id":first_group,"actor_id":"web1","runtime":"web_model","by":"user"}),
+        json!({"group_id":first_group,"actor_id":"web1","runtime":"web_model","runner":"headless","by":"user"}),
     );
-    let duplicate = raw_call(
+    let second_actor = call(
         &home,
         "actor_add",
-        json!({"group_id":second_group,"actor_id":"web2","runtime":"web_model","by":"user"}),
+        json!({"group_id":second_group,"actor_id":"web2","runtime":"web_model","runner":"headless","submit":"none","by":"user"}),
     );
-    assert_eq!(
-        duplicate.error.expect("singleton error").code,
-        "chatgpt_web_model_singleton"
-    );
+    assert_eq!(first_actor.result["actor"]["runtime"], "web_model");
+    assert_eq!(second_actor.result["actor"]["runtime"], "web_model");
+    assert_eq!(second_actor.result["actor"]["submit"], "none");
 
     call(
         &home,
         "actor_add",
-        json!({"group_id":second_group,"actor_id":"peer","runtime":"codex","by":"user"}),
+        json!({"group_id":second_group,"actor_id":"peer","runtime":"codex","runner":"headless","by":"user"}),
     );
-    let converted = raw_call(
+    let converted = call(
         &home,
         "actor_update",
-        json!({"group_id":second_group,"actor_id":"peer","patch":{"runtime":"web_model"},"by":"user"}),
+        json!({"group_id":second_group,"actor_id":"peer","patch":{"runtime":"web_model","runner":"headless","submit":"none"},"by":"user"}),
     );
-    assert_eq!(
-        converted.error.expect("update singleton error").code,
-        "chatgpt_web_model_singleton"
-    );
-
-    call(
-        &home,
-        "actor_remove",
-        json!({"group_id":first_group,"actor_id":"web1","by":"user"}),
-    );
-    let replacement = call(
-        &home,
-        "actor_update",
-        json!({"group_id":second_group,"actor_id":"peer","patch":{"runtime":"web_model"},"by":"user"}),
-    );
-    assert_eq!(replacement.result["actor"]["runtime"], "web_model");
+    assert_eq!(converted.result["actor"]["runtime"], "web_model");
+    assert_eq!(converted.result["actor"]["submit"], "none");
 }
 
 #[test]
