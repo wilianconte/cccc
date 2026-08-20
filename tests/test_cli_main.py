@@ -29,6 +29,13 @@ class TestCliMain(unittest.TestCase):
         self.assertEqual(parser.parse_args(["actor", "update", "peer", "--runtime", "copilot"]).runtime, "copilot")
         self.assertEqual(parser.parse_args(["setup", "--runtime", "copilot"]).runtime, "copilot")
 
+    def test_parser_accepts_web_model_runtime_for_actor_commands(self) -> None:
+        cli_main = importlib.import_module("cccc.cli.main")
+
+        parser = cli_main.build_parser()
+        self.assertEqual(parser.parse_args(["actor", "add", "peer", "--runtime", "web_model"]).runtime, "web_model")
+        self.assertEqual(parser.parse_args(["actor", "update", "peer", "--runtime", "web_model"]).runtime, "web_model")
+
     def test_parser_still_accepts_devin_kiro_kilo_antigravity_and_cursor_runtime_choices(self) -> None:
         cli_main = importlib.import_module("cccc.cli.main")
 
