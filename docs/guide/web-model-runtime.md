@@ -22,7 +22,7 @@ the historical receipt without changing current runtime state.
 
 Mental model: the ChatGPT Web Model actor is a normal CCCC agent whose model surface happens to be ChatGPT Web. It reuses the same `cccc_bootstrap`, `cccc_help`, messaging, coordination, capability, memory, and repository tool paths as Codex/Claude actors. Browser delivery and remote-MCP pull are transport adapters, not a separate help system.
 
-Connector model: CCCC currently supports one ChatGPT Web Model actor per CCCC instance. That actor owns one active remote MCP URL and one target ChatGPT conversation. Rotating the MCP URL creates a new secret and revokes the previous active URL.
+Connector model: CCCC supports multiple ChatGPT Web Model actors in one instance. Each actor owns its own active remote MCP URL, saved ChatGPT project/conversation target, pending-new-chat state, cursor, and browser-delivery session. Rotating one actor's MCP URL creates a new secret and revokes only that actor's previous active URL. Python reuses one authenticated daemon-owned Chrome process/profile while keeping a dedicated tagged tab/session per actor, so signing in once does not make actor targets interchangeable.
 
 MCP tool model: ChatGPT registers a remote MCP schema up front, so the ChatGPT Web Model connector advertises a stable built-in CCCC tool schema instead of a role-filtered progressive list. Calls are still authorized with the bound actor identity. The ChatGPT Web Model peer can use the normal peer surface plus local workspace tools (`cccc_repo_edit`, `cccc_shell`, `cccc_git`); control, diagnostics, capability administration, and other management tools require the actor to be the group foreman.
 
@@ -69,7 +69,7 @@ Create an Admin Access Token in the same Web Access panel. CCCC uses this public
 
 ### 2. Create the ChatGPT Web Model actor
 
-In CCCC Web, open the target group and create one actor with runtime `ChatGPT Web Model`. This is the single CCCC actor identity that ChatGPT will use. Start it from the group actor controls if it is stopped, then return to `Settings > Global > ChatGPT Web Model`.
+In CCCC Web, open the target group and create an actor with runtime `ChatGPT Web Model`. Create a separate actor identity for each independent ChatGPT lane you want to operate; each actor must have its own MCP connector and saved delivery target. Start the actor from the group controls if it is stopped, then return to `Settings > Global > ChatGPT Web Model`.
 
 ### 3. Sign in to ChatGPT
 
@@ -228,6 +228,12 @@ curl -s "$CONNECTOR_URL" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cccc_runtime_wait_next_turn","arguments":{}}}'
 ```
 
+## Multiple actors and rollback
+
+Multiple `web_model` actors are independent runtime lanes, not aliases for one conversation. Keep a distinct actor id, MCP URL, and saved ChatGPT project/conversation target for every lane. Browser writes are serialized only within the same actor; actor A can continue receiving work while actor B is stopped, missing a target, or recovering from a browser-delivery error. Closing or rotating one actor closes/retargets only that actor's projected session and durable binding.
+
+To roll back from two actors to one, stop the extra actor first and let any accepted turn finish. Revoke or discard only that actor's MCP URL, close its browser session, and remove/disable that actor through the normal actor lifecycle. Do not delete the shared ChatGPT browser profile or the remaining actor's target state. A daemon restart after rollback reuses the existing authenticated profile and the surviving actor's durable conversation binding.
+
 ## Current Boundaries
 
 - `web_model` does not spawn a local PTY or local headless model process.
@@ -235,8 +241,8 @@ curl -s "$CONNECTOR_URL" \
 - Connector activity is best-effort diagnostic state. `Settings > Global > ChatGPT Web Model` shows the latest remote method/tool, wait status, delivery or turn id, error, and last-seen time after ChatGPT calls the connector.
 - `cccc_repo` is read-only and annotated as read-only for MCP clients.
 - The ChatGPT Web Model `tools/list` is intentionally stable for ChatGPT registration. Seeing a management tool in ChatGPT does not grant permission; role checks happen on `tools/call`.
-- ChatGPT Web Model local-power tools (`cccc_repo_edit`, `cccc_shell`, `cccc_git`) are actor-bound to the single ChatGPT Web Model actor identity and constrained to the active workspace scope.
-- ChatGPT proactive delivery depends on the shared projected browser session and an active logged-in browser profile.
+- ChatGPT Web Model local-power tools (`cccc_repo_edit`, `cccc_shell`, `cccc_git`) are bound to the connector's specific ChatGPT Web Model actor identity and constrained to that actor's active workspace scope.
+- ChatGPT proactive delivery depends on an active logged-in browser profile. Multiple actors use isolated delivery targets/sessions; failure or rotation of one actor must not retarget another actor.
 - New ChatGPT chats are supported through a saved pending target: the first successful browser delivery commits the submitted batch, then CCCC waits for ChatGPT to expose the concrete `chatgpt.com/c/...` URL before binding future deliveries to that conversation. Ordinary browser history such as `last_tab_url` is diagnostic only and is never treated as a saved target.
 - GPT-5.x is selected inside ChatGPT. CCCC treats ChatGPT Web Model as one browser-delivery/runtime path, not as a separate provider per model.
 - GPT Pro compatibility mode is an experimental browser-transport workaround, not a supported ChatGPT model API. It may stop working when ChatGPT changes, and local access still depends on the selected chat exposing the CCCC connector.

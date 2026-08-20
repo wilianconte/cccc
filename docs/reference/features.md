@@ -351,7 +351,7 @@ cccc setup --runtime antigravity  # Prompt-assisted setup inside Antigravity
 cccc setup --runtime custom
 ```
 
-`web_model` does not use `cccc setup`; create the single `ChatGPT Web Model` actor from the CCCC Web group, then use Web Settings to sign in to ChatGPT, copy its remote MCP URL, and bind one specific ChatGPT conversation.
+`web_model` does not use `cccc setup`; create a `ChatGPT Web Model` actor from the CCCC Web group, then use Web Settings to sign in to ChatGPT, copy that actor's remote MCP URL, and bind one specific ChatGPT project conversation. Multiple actors may coexist, but each keeps its own connector identity and saved delivery target.
 
 ### Runtime Detection
 
