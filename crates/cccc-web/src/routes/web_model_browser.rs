@@ -643,7 +643,12 @@ fn provider_url(provider: &str) -> &'static str {
 
 fn chatgpt_project_url(raw: &str) -> Option<String> {
     let parsed = reqwest::Url::parse(raw.trim()).ok()?;
-    if parsed.scheme() != "https" || parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase() != "chatgpt.com" {
+    if parsed.scheme() != "https"
+        || !parsed
+            .host_str()?
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case("chatgpt.com")
+    {
         return None;
     }
     let parts = parsed.path_segments()?.filter(|part| !part.is_empty()).collect::<Vec<_>>();
