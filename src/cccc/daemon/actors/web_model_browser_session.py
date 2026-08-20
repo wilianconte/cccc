@@ -205,6 +205,24 @@ def prepare_web_model_chatgpt_new_conversation(
             "bootstrap_seed_version": "",
             "bootstrap_seed_digest": "",
             "bootstrap_seed_conversation_url": "",
+            # A selecao canonica deriva `pending_new_chat_submitted` tambem do
+            # ultimo status de entrega. Se ele continuar como `pending`, armar
+            # uma conversa nova ressuscita o turno anterior e bloqueia a inbox.
+            "last_delivery_at": "",
+            "last_delivery_started_at": "",
+            "last_delivery_id": "",
+            "last_delivery_status": "",
+            "last_submission_evidence": "",
+            "last_submission_evidence_raw": {},
+            "last_send_selector": "",
+            "last_turn_id": "",
+            "last_event_ids": [],
+            # A janela pertencia ao turno abandonado; deixa-la ativa faz o
+            # watcher recarregar a pagina enquanto a nova entrega tenta enviar.
+            "auto_reload_active": False,
+            "auto_reload_completed_at": saved_at,
+            "auto_reload_completed_reason": "new_chat_rearmed",
+            "auto_reload_last_error": "",
             "last_error": "",
         },
     )
