@@ -627,7 +627,14 @@ async fn connector_activity_binding_and_browser_delivery_share_one_turn() {
         Request::post("/api/v1/web-model/browser-session/bind-current")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
-                json!({"group_id":group_id,"actor_id":"web1","conversation_url":page_url,"new_chat":true}).to_string(),
+                json!({
+                    "group_id":group_id,
+                    "actor_id":"web1",
+                    "conversation_url":page_url,
+                    "new_chat":true,
+                    "project_url":"https://chatgpt.com/g/g-p-test/project"
+                })
+                .to_string(),
             ))
             .expect("arm new chat request"),
     )
@@ -697,7 +704,7 @@ async fn connector_activity_binding_and_browser_delivery_share_one_turn() {
     );
     assert_eq!(
         armed["result"]["browser_session"]["delivery_target"]["url"],
-        "https://chatgpt.com/"
+        "https://chatgpt.com/g/g-p-test/project"
     );
     assert_eq!(
         bind["result"]["browser_session"]["delivery_target"]["kind"],
