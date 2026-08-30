@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -97,6 +98,50 @@ class TestWebModelBrowserSidecar(unittest.TestCase):
         self.assertEqual(_project_url_from_tab("https://chatgpt.com/c/abc123"), "")
         self.assertEqual(_project_url_from_tab("https://chatgpt.com/"), "")
         self.assertEqual(_project_url_from_tab("https://evil.test/g/g-p-memory/project"), "")
+
+    def test_browser_inspection_selects_the_tab_owned_by_the_actor_lane(self) -> None:
+        from cccc.ports import web_model_browser_sidecar as sidecar
+
+        criaelo = SimpleNamespace(
+            url="https://chatgpt.com/g/g-p-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-new-criaelo/c/11111111-1111-4111-8111-111111111111"
+        )
+        mcp_dev = SimpleNamespace(
+            url="https://chatgpt.com/g/g-p-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-new-mcp-dev/project"
+        )
+        root = SimpleNamespace(url="https://chatgpt.com/")
+        tags = {
+            id(criaelo): "web_model:g-test:chatgpt-executor",
+            id(mcp_dev): "web_model:g-test:chatgpt-mcp-dev",
+            id(root): "",
+        }
+
+        with patch.object(
+            sidecar,
+            "_page_projected_tag",
+            side_effect=lambda page: tags[id(page)],
+        ):
+            selected = sidecar._select_chatgpt_inspection_page(
+                [criaelo, root, mcp_dev],
+                page_tag="web_model:g-test:chatgpt-mcp-dev",
+                target_url=mcp_dev.url,
+            )
+
+        self.assertIs(selected, mcp_dev)
+
+    def test_browser_inspection_does_not_borrow_another_actor_tab(self) -> None:
+        from cccc.ports import web_model_browser_sidecar as sidecar
+
+        criaelo = SimpleNamespace(
+            url="https://chatgpt.com/g/g-p-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-new-criaelo/project"
+        )
+        with patch.object(sidecar, "_page_projected_tag", return_value="web_model:g-test:other"):
+            selected = sidecar._select_chatgpt_inspection_page(
+                [criaelo],
+                page_tag="web_model:g-test:chatgpt-mcp-dev",
+                target_url="https://chatgpt.com/g/g-p-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-new-mcp-dev/project",
+            )
+
+        self.assertIsNone(selected)
 
     def test_health_snapshot_treats_pending_bind_as_recoverable_wait(self) -> None:
         from cccc.ports.web_model_browser_sidecar import (

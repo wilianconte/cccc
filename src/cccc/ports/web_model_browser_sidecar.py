@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from ..daemon.browser.projected_browser_runtime import (
+    _page_projected_tag,
     _wait_cdp_endpoint,
     ensure_dir,
     ensure_sync_playwright,
@@ -1970,12 +1971,58 @@ def _submit_prompt(
     _raise_submission_unverified(page, selector, attempted_action="keyboard:Enter")
 
 
+def _select_chatgpt_inspection_page(
+    pages: list[Any],
+    *,
+    page_tag: str = "",
+    target_url: str = "",
+) -> Any | None:
+    """Select the ChatGPT tab owned by one projected actor lane.
+
+    The browser host is shared by multiple actors. Falling back to the first
+    ChatGPT tab when an actor-specific tag/target was supplied makes one stale
+    lane poison readiness for every other lane.
+    """
+    candidates = [
+        page
+        for page in pages
+        if _normalize_chatgpt_url(str(getattr(page, "url", "") or ""))
+    ]
+    normalized_tag = str(page_tag or "").strip()
+    if normalized_tag:
+        for page in candidates:
+            if _page_projected_tag(page) == normalized_tag:
+                return page
+
+    normalized_target = _normalize_chatgpt_url(target_url)
+    if normalized_target:
+        for page in candidates:
+            if _normalize_chatgpt_url(str(getattr(page, "url", "") or "")) == normalized_target:
+                return page
+        target_project = _project_url_from_tab(normalized_target)
+        if target_project:
+            for page in candidates:
+                if _conversation_belongs_to_project(
+                    str(getattr(page, "url", "") or ""), target_project
+                ):
+                    return page
+        # Actor-specific inspection must fail closed instead of borrowing a tab
+        # that belongs to another logical worker.
+        return None
+
+    if normalized_tag:
+        return None
+    return candidates[0] if candidates else None
+
+
 def _inspect_chatgpt_browser(
     cdp_port: int,
     *,
     bring_to_front: bool = False,
     ensure_page: bool = False,
     input_timeout_seconds: float = 1.5,
+    page_tag: str = "",
+    target_url: str = "",
 ) -> dict[str, Any]:
     sync_playwright = ensure_sync_playwright()
     with sync_playwright() as pw:
@@ -1986,9 +2033,10 @@ def _inspect_chatgpt_browser(
         contexts = list(getattr(browser, "contexts", []) or [])
         context = contexts[0] if contexts else browser.new_context()
         pages = list(getattr(context, "pages", []) or [])
-        page = next(
-            (item for item in pages if _normalize_chatgpt_url(str(item.url or ""))),
-            None,
+        page = _select_chatgpt_inspection_page(
+            pages,
+            page_tag=page_tag,
+            target_url=target_url,
         )
         fallback_url = str(getattr(pages[0], "url", "") or "") if pages else ""
         if page is None and ensure_page:
@@ -2598,8 +2646,20 @@ def chatgpt_browser_session_status(group_id: str, actor_id: str) -> dict[str, An
         if bool(resolution.get("resolved")):
             payload["pending_new_chat_resolution"] = dict(resolution)
         return payload
+    target_url = str(
+        actor_state.get("conversation_url")
+        or actor_state.get("pending_new_chat_url")
+        or actor_state.get("project_url")
+        or actor_state.get("last_tab_url")
+        or ""
+    ).strip()
     try:
-        inspection = _inspect_chatgpt_browser(port, input_timeout_seconds=0.8)
+        inspection = _inspect_chatgpt_browser(
+            port,
+            input_timeout_seconds=0.8,
+            page_tag=f"web_model:{str(group_id or '').strip()}:{str(actor_id or '').strip()}",
+            target_url=target_url,
+        )
     except Exception as exc:
         inspection = {"ready": False, "login_required": True, "error": str(exc)[:1000]}
     record_chatgpt_browser_state(
