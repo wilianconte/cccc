@@ -342,6 +342,8 @@ def _is_transient_projected_browser_error(error: str) -> bool:
         for fragment in (
             "target page, context or browser has been closed",
             "browser command timed out",
+            "browsertype.connect_over_cdp",
+            "connect_over_cdp",
             "page.evaluate",
             "page.goto",
             "page.reload",

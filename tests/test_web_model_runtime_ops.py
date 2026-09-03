@@ -909,6 +909,56 @@ class TestWebModelRuntimeOps(unittest.TestCase):
                 os.environ["CCCC_WEB_MODEL_DELIVERY_MODE"] = old_mode
             cleanup()
 
+    def test_builtin_browser_delivery_retries_once_after_direct_cdp_attach_timeout(self) -> None:
+        from cccc.daemon.actors.web_model_browser_delivery import submit_next_web_model_browser_turn
+        from cccc.kernel.ledger import append_event
+
+        _, cleanup = self._with_home()
+        old_mode = os.environ.get("CCCC_WEB_MODEL_DELIVERY_MODE")
+        try:
+            group = self._create_group_with_actor()
+            self._bind_chatgpt_conversation(group, url="https://chatgpt.com/c/bound-session")
+            event = append_event(
+                group.ledger_path,
+                kind="chat.message",
+                group_id=group.group_id,
+                scope_key="",
+                by="user",
+                data={"text": "retry direct cdp attach timeout", "to": ["peer1"]},
+            )
+            os.environ["CCCC_WEB_MODEL_DELIVERY_MODE"] = "browser"
+            calls: list[str] = []
+
+            def submit_via_session(**kwargs) -> dict:
+                calls.append(str(kwargs.get("delivery_id") or ""))
+                if len(calls) == 1:
+                    raise RuntimeError(
+                        "BrowserType.connect_over_cdp: Timeout 15000ms exceeded; <ws connected> ws://127.0.0.1:40221/devtools/browser/test"
+                    )
+                return self._projected_submit_result(delivery_id="delivery-after-cdp-retry")
+
+            with (
+                patch(
+                    "cccc.daemon.actors.web_model_browser_session.submit_prompt_via_web_model_chatgpt_browser_session",
+                    side_effect=submit_via_session,
+                ),
+                patch("cccc.daemon.actors.web_model_browser_session.close_web_model_chatgpt_browser_session") as close_session,
+            ):
+                result = submit_next_web_model_browser_turn(
+                    group.group_id, "peer1", trigger_event_id=event["id"]
+                )
+
+            self.assertTrue(result.get("ok"), result)
+            self.assertEqual(result.get("status"), "submitted")
+            self.assertEqual(len(calls), 2)
+            close_session.assert_called_once_with(group_id=group.group_id, actor_id="peer1")
+        finally:
+            if old_mode is None:
+                os.environ.pop("CCCC_WEB_MODEL_DELIVERY_MODE", None)
+            else:
+                os.environ["CCCC_WEB_MODEL_DELIVERY_MODE"] = old_mode
+            cleanup()
+
     def test_builtin_browser_delivery_retries_once_after_transient_hidden_input_click(self) -> None:
         from cccc.daemon.actors.web_model_browser_delivery import submit_next_web_model_browser_turn
         from cccc.kernel.inbox import get_cursor

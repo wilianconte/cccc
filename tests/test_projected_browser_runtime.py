@@ -1034,7 +1034,7 @@ class TestProjectedBrowserRuntime(unittest.TestCase):
                 channel_candidates=("chrome",),
             )
 
-        self.assertEqual(fake_cm.playwright.chromium.connect_calls, [("http://127.0.0.1:9444", {"timeout": 15000})])
+        self.assertEqual(fake_cm.playwright.chromium.connect_calls, [("http://127.0.0.1:9444", {"timeout": 30000})])
         cmd = popen.call_args.args[0]
         self.assertIn("--app=https://chatgpt.com", cmd)
         metadata = getattr(launched, "metadata", {}) or {}
@@ -1070,7 +1070,7 @@ class TestProjectedBrowserRuntime(unittest.TestCase):
                 channel_candidates=("chrome", None),
             )
 
-        self.assertEqual(fake_cm.playwright.chromium.connect_calls, [("http://127.0.0.1:9222", {"timeout": 15000})])
+        self.assertEqual(fake_cm.playwright.chromium.connect_calls, [("http://127.0.0.1:9222", {"timeout": 30000})])
         self.assertEqual(fake_cm.playwright.chromium.launch_calls, [])
         cmd = popen.call_args.args[0]
         self.assertIn("--app=https://accounts.google.com", cmd)
@@ -1147,6 +1147,28 @@ class TestProjectedBrowserRuntime(unittest.TestCase):
         self.assertEqual([call.get("channel") for call in launch_calls], ["chrome", "msedge", None])
         self.assertEqual(str(getattr(launched, "strategy", "") or ""), "playwright_chromium")
         launched.close()
+
+    def test_adopted_cdp_uses_configurable_attach_timeout(self) -> None:
+        from cccc.daemon.browser import projected_browser_runtime as runtime
+
+        fake_cm = _FakePlaywrightCM()
+        with (
+            patch.object(runtime, "ensure_sync_playwright", return_value=lambda: fake_cm),
+            patch.object(runtime, "_wait_cdp_endpoint", return_value=True),
+            patch.dict(os.environ, {"CCCC_WEB_MODEL_CDP_ATTACH_TIMEOUT_MS": "45000"}),
+        ):
+            projected = runtime.launch_projected_browser_runtime(
+                profile_dir=runtime.Path("/tmp/web-model-chatgpt-profile"),
+                url="https://chatgpt.com/c/a",
+                width=1280,
+                height=800,
+                existing_cdp_port=9444,
+                page_tag="web_model:g:a",
+            )
+
+        self.assertEqual(fake_cm.playwright.chromium.connect_calls[0][0], "http://127.0.0.1:9444")
+        self.assertEqual(fake_cm.playwright.chromium.connect_calls[0][1].get("timeout"), 45000)
+        projected.close()
 
     def test_adopted_cdp_uses_distinct_tagged_pages_per_actor(self) -> None:
         from cccc.daemon.browser import projected_browser_runtime as runtime
@@ -1240,7 +1262,7 @@ class TestProjectedBrowserRuntime(unittest.TestCase):
                 },
             )
 
-        self.assertEqual(fake_cm.playwright.chromium.connect_calls, [("http://127.0.0.1:9444", {"timeout": 15000})])
+        self.assertEqual(fake_cm.playwright.chromium.connect_calls, [("http://127.0.0.1:9444", {"timeout": 30000})])
         self.assertEqual(fake_cm.playwright.chromium.launch_calls, [])
         start_display.assert_not_called()
         popen.assert_not_called()

@@ -48,6 +48,18 @@ _VNC_START_TIMEOUT_SECONDS = 3.0
 _XVFB_FIRST_DISPLAY = 99
 _XVFB_LAST_DISPLAY = 199
 _XVFB_START_TIMEOUT_SECONDS = 5.0
+_CDP_ATTACH_TIMEOUT_MS_DEFAULT = 30_000
+_CDP_ATTACH_TIMEOUT_MS_MIN = 5_000
+_CDP_ATTACH_TIMEOUT_MS_MAX = 120_000
+
+
+def _cdp_attach_timeout_ms() -> int:
+    raw = os.environ.get("CCCC_WEB_MODEL_CDP_ATTACH_TIMEOUT_MS", "").strip()
+    try:
+        parsed = int(raw) if raw else _CDP_ATTACH_TIMEOUT_MS_DEFAULT
+    except ValueError:
+        parsed = _CDP_ATTACH_TIMEOUT_MS_DEFAULT
+    return max(_CDP_ATTACH_TIMEOUT_MS_MIN, min(parsed, _CDP_ATTACH_TIMEOUT_MS_MAX))
 
 
 def ensure_dir(path: Path, mode: int = 0o700) -> None:
@@ -986,7 +998,9 @@ def launch_projected_browser_runtime(
                 startup_metadata_callback(dict(metadata))
             if not _wait_cdp_endpoint(existing_port, timeout_seconds=1.0):
                 raise RuntimeError("existing CDP endpoint is not reachable")
-            browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{existing_port}", timeout=15000)
+            browser = pw.chromium.connect_over_cdp(
+                f"http://127.0.0.1:{existing_port}", timeout=_cdp_attach_timeout_ms()
+            )
             contexts = list(getattr(browser, "contexts", []) or [])
             context = contexts[0] if contexts else None
             if context is None:
@@ -1107,7 +1121,9 @@ def launch_projected_browser_runtime(
                     )
                 if not _wait_cdp_endpoint(port, timeout_seconds=12.0):
                     raise RuntimeError("cdp endpoint did not become ready")
-                browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{int(port)}", timeout=15000)
+                browser = pw.chromium.connect_over_cdp(
+                    f"http://127.0.0.1:{int(port)}", timeout=_cdp_attach_timeout_ms()
+                )
                 contexts = list(getattr(browser, "contexts", []) or [])
                 context = contexts[0] if contexts else None
                 if context is None:
