@@ -3009,6 +3009,43 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
         finally:
             cleanup()
 
+    def test_adopted_actor_snapshot_cannot_overwrite_shared_browser_process(self) -> None:
+        from cccc.daemon.actors import web_model_browser_session
+        from cccc.ports import web_model_browser_sidecar as sidecar
+
+        _, cleanup = self._with_home()
+        try:
+            sidecar.record_chatgpt_browser_process_state(
+                {
+                    "pid": 4321,
+                    "cdp_port": 9333,
+                    "profile_dir": str(sidecar.chatgpt_browser_profile_dir("g-test", "peer1")),
+                    "visibility": "projected",
+                    "last_tab_url": "https://chatgpt.com/c/current-host",
+                }
+            )
+            stale_lane = {
+                "active": True,
+                "state": "ready",
+                "url": "https://chatgpt.com/c/stale-lane",
+                "metadata": {
+                    "pid": 1234,
+                    "cdp_port": 9222,
+                    "adopted": True,
+                },
+            }
+
+            web_model_browser_session._record_shared_browser_process(
+                "g-test", "peer1", stale_lane
+            )
+
+            current = sidecar.read_chatgpt_browser_process_state()
+            self.assertEqual(current.get("pid"), 4321)
+            self.assertEqual(current.get("cdp_port"), 9333)
+            self.assertEqual(current.get("last_tab_url"), "https://chatgpt.com/c/current-host")
+        finally:
+            cleanup()
+
     def test_projected_chatgpt_session_adopts_existing_shared_cdp_process(self) -> None:
         from cccc.daemon.actors import web_model_browser_session
         from cccc.ports import web_model_browser_sidecar as sidecar

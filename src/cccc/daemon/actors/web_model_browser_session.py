@@ -79,6 +79,14 @@ def _record_shared_browser_process(group_id: str, actor_id: str, snapshot: dict[
     meta = _metadata(snapshot)
     if str((snapshot or {}).get("state") or "").strip().lower() != "ready":
         return
+    # Actor lanes connected with connect_over_cdp merely adopt the shared Chrome
+    # host. Their metadata is a point-in-time copy from when that lane was opened
+    # and can outlive a host restart. Letting an adopted lane rewrite the global
+    # browser-process record can resurrect a dead PID/CDP port and make readiness
+    # fail even while the replacement host and composer are healthy. Only the
+    # host session itself is authoritative for the shared process identity.
+    if bool(meta.get("adopted")):
+        return
     cdp_port = int(meta.get("cdp_port") or 0)
     if cdp_port <= 0:
         return
