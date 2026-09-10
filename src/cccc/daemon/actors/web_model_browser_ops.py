@@ -73,10 +73,17 @@ def handle_web_model_conversation_info(args: Dict[str, Any]) -> DaemonResponse:
         return checked
     gid, aid = checked
     try:
-        conversation = web_model_browser_session.get_web_model_chatgpt_conversation_state(
-            group_id=gid,
-            actor_id=aid,
-        )
+        if bool(args.get("inspect")):
+            conversation = web_model_browser_session.get_web_model_chatgpt_conversation_state(
+                group_id=gid,
+                actor_id=aid,
+                inspect_page=True,
+            )
+        else:
+            conversation = web_model_browser_session.get_web_model_chatgpt_conversation_state(
+                group_id=gid,
+                actor_id=aid,
+            )
     except Exception as exc:
         return _error("web_model_conversation_info_failed", str(exc))
     return DaemonResponse(ok=True, result={"group_id": gid, "actor_id": aid, "conversation": conversation})
@@ -96,6 +103,39 @@ def handle_web_model_conversation_new(args: Dict[str, Any]) -> DaemonResponse:
     except Exception as exc:
         return _error("web_model_conversation_new_failed", str(exc))
     return DaemonResponse(ok=True, result={"group_id": gid, "actor_id": aid, "conversation": conversation})
+
+
+def handle_web_model_conversation_archive(args: Dict[str, Any]) -> DaemonResponse:
+    checked = _validate_web_model_actor(args.get("group_id"), args.get("actor_id"))
+    if isinstance(checked, DaemonResponse):
+        return checked
+    gid, aid = checked
+    try:
+        result = web_model_browser_session.archive_web_model_chatgpt_conversation(
+            group_id=gid,
+            actor_id=aid,
+        )
+    except Exception as exc:
+        return _error("web_model_conversation_archive_failed", str(exc))
+    return DaemonResponse(ok=True, result={"group_id": gid, "actor_id": aid, **result})
+
+
+def handle_web_model_browser_reload(args: Dict[str, Any]) -> DaemonResponse:
+    checked = _validate_web_model_actor(args.get("group_id"), args.get("actor_id"))
+    if isinstance(checked, DaemonResponse):
+        return checked
+    gid, aid = checked
+    try:
+        result = web_model_browser_session.reload_web_model_chatgpt_browser_session(
+            group_id=gid,
+            actor_id=aid,
+        )
+    except Exception as exc:
+        return _error("web_model_browser_reload_failed", str(exc))
+    if not bool(result.get("ok")):
+        code = str(result.get("error") or "web_model_browser_reload_failed").strip() or "web_model_browser_reload_failed"
+        return _error(code, code, details={"group_id": gid, "actor_id": aid})
+    return DaemonResponse(ok=True, result={"group_id": gid, "actor_id": aid, "reload": result})
 
 
 def handle_web_model_browser_close(args: Dict[str, Any]) -> DaemonResponse:
@@ -119,6 +159,10 @@ def try_handle_web_model_browser_op(op: str, args: Dict[str, Any]) -> Optional[D
         return handle_web_model_conversation_info(args)
     if op == "web_model_conversation_new":
         return handle_web_model_conversation_new(args)
+    if op == "web_model_conversation_archive":
+        return handle_web_model_conversation_archive(args)
+    if op == "web_model_browser_reload":
+        return handle_web_model_browser_reload(args)
     if op == "web_model_browser_close":
         return handle_web_model_browser_close(args)
     return None

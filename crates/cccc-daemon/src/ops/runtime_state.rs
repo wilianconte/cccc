@@ -10,6 +10,7 @@ use crate::dispatch::{OpError, OpResult, first_non_blank_arg, object, required_a
 
 const KEY: &str = "runtime_states";
 const DELIVERY_PREFERENCES_KEY: &str = "web_model_delivery_preferences";
+const MAX_COALESCED_TEXT_CHARS: usize = 24_000;
 
 pub fn handle(home: &HomeLayout, request: &DaemonRequest) -> Option<OpResult> {
     Some(match request.op.as_str() {
@@ -220,10 +221,10 @@ fn wait_next_turn(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
             json!({"status":"idle","turn":null,"cursor":{"event_id":cursor,"ts":""},"suggested_retry_after_ms":5000}),
         );
     }
+    let (messages, coalesced_text, deferred_event_count) = bounded_message_batch(messages);
     let event_ids: Vec<_> = messages.iter().map(|event| event.id.clone()).collect();
     let latest = messages.last().expect("messages is not empty");
     let turn_id = turn_id(&group.group_id, &actor_id, &event_ids);
-    let coalesced_text = coalesced_text(&messages, &actor_id);
     let web_model_mode = delivery_preference(&group, &actor_id)["mode"].clone();
     let turn = json!({
         "turn_id":turn_id,
@@ -236,7 +237,7 @@ fn wait_next_turn(home: &HomeLayout, request: &DaemonRequest) -> OpResult {
         "messages":messages,
         "coalesced_text":coalesced_text,
         "system_prompt":cccc_core::system_prompt::render_session(home, &group, actor),
-        "delivery":{"mode":"cursor_on_complete","cursor_committed":false,"max_events":limit,"kind_filter":kind_filter,"web_model_mode":web_model_mode},
+        "delivery":{"mode":"cursor_on_complete","cursor_committed":false,"max_events":limit,"deferred_event_count":deferred_event_count,"kind_filter":kind_filter,"web_model_mode":web_model_mode},
         "instructions":"Process this coalesced CCCC turn and call cccc_runtime_complete_turn when finished."
     });
     set_runtime_status(
@@ -607,10 +608,27 @@ fn turn_id(group_id: &str, actor_id: &str, event_ids: &[String]) -> String {
 
 fn coalesced_text(messages: &[Event], actor_id: &str) -> String {
     let _ = actor_id;
-    let mut output = super::actor_delivery_render::render_batch(messages).unwrap_or_default();
-    if output.chars().count() > 24_000 {
-        output = output.chars().take(23_920).collect();
-        output.push_str("\n\n[cccc] coalesced turn text truncated");
+    super::actor_delivery_render::render_batch(messages).unwrap_or_default()
+}
+
+fn bounded_message_batch(messages: Vec<Event>) -> (Vec<Event>, String, usize) {
+    let total = messages.len();
+    let mut selected = Vec::new();
+    let mut rendered = String::new();
+    for message in messages {
+        let mut candidate = selected.clone();
+        candidate.push(message.clone());
+        let candidate_text =
+            super::actor_delivery_render::render_batch(&candidate).unwrap_or_default();
+        if !selected.is_empty() && candidate_text.chars().count() > MAX_COALESCED_TEXT_CHARS {
+            break;
+        }
+        selected.push(message);
+        rendered = candidate_text;
+        if rendered.chars().count() > MAX_COALESCED_TEXT_CHARS {
+            break;
+        }
     }
-    output
+    let deferred = total.saturating_sub(selected.len());
+    (selected, rendered, deferred)
 }

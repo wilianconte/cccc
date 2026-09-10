@@ -106,6 +106,75 @@ fn headless_actor_uses_structured_turns_without_a_pty() {
     assert_eq!(idle.result["status"], "idle");
 }
 
+#[test]
+fn structured_turn_defers_whole_events_instead_of_truncating_rendered_text() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = HomeLayout::from_path(temp.path().join("rust-home")).expect("home");
+    let created = call(
+        &home,
+        "group_create",
+        json!({"title":"bounded runtime turn"}),
+    );
+    let group_id = created.result["group"]["group_id"]
+        .as_str()
+        .expect("group id");
+    call(
+        &home,
+        "actor_add",
+        json!({"group_id":group_id,"actor_id":"headless1","runtime":"custom","runner":"headless","by":"user"}),
+    );
+    call(
+        &home,
+        "actor_start",
+        json!({"group_id":group_id,"actor_id":"headless1","by":"user"}),
+    );
+    for text in ["a".repeat(13_000), "b".repeat(13_000)] {
+        call(
+            &home,
+            "send",
+            json!({"group_id":group_id,"by":"user","to":["headless1"],"text":text}),
+        );
+    }
+
+    let first = call(
+        &home,
+        "runtime_wait_next_turn",
+        json!({"group_id":group_id,"actor_id":"headless1","by":"headless1"}),
+    );
+    assert_eq!(
+        first.result["turn"]["messages"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(first.result["turn"]["delivery"]["deferred_event_count"], 1);
+    let first_text = first.result["turn"]["coalesced_text"]
+        .as_str()
+        .expect("coalesced text");
+    assert!(first_text.contains(&"a".repeat(1_000)));
+    assert!(!first_text.contains(&"b".repeat(1_000)));
+    assert!(!first_text.contains("truncated"));
+    let first_ids = first.result["turn"]["event_ids"].clone();
+    call(
+        &home,
+        "runtime_complete_turn",
+        json!({"group_id":group_id,"actor_id":"headless1","by":"headless1","status":"done","event_ids":first_ids}),
+    );
+
+    let second = call(
+        &home,
+        "runtime_wait_next_turn",
+        json!({"group_id":group_id,"actor_id":"headless1","by":"headless1"}),
+    );
+    assert_eq!(
+        second.result["turn"]["messages"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert!(
+        second.result["turn"]["coalesced_text"]
+            .as_str()
+            .is_some_and(|text| text.contains(&"b".repeat(1_000)))
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn codex_headless_starts_a_provider_and_delivers_messages() {

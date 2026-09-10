@@ -16,9 +16,11 @@ from ..browser.projected_browser_runtime import ProjectedBrowserSessionManager, 
 from ...util.time import parse_utc_iso, utc_now_iso
 from ...ports.web_model_browser_sidecar import (
     CHATGPT_URL,
+    _conversation_belongs_to_project,
     _conversation_url_from_tab,
     _normalize_chatgpt_url,
     _project_url_from_tab,
+    chatgpt_browser_session_status,
     chatgpt_browser_profile_dir,
     close_chatgpt_browser_session,
     read_chatgpt_browser_process_state,
@@ -143,8 +145,10 @@ def _open_url_for_actor(group_id: str, actor_id: str) -> str:
     return CHATGPT_URL
 
 
-def get_web_model_chatgpt_conversation_state(*, group_id: str, actor_id: str) -> dict[str, Any]:
-    """Return the durable conversation binding state without inspecting page content."""
+def get_web_model_chatgpt_conversation_state(
+    *, group_id: str, actor_id: str, inspect_page: bool = False
+) -> dict[str, Any]:
+    """Return durable binding state and optionally inspect live browser readiness."""
     state = read_chatgpt_browser_state(group_id, actor_id)
     conversation_url = _conversation_url_from_tab(state.get("conversation_url"))
     project_url = (
@@ -156,7 +160,7 @@ def get_web_model_chatgpt_conversation_state(*, group_id: str, actor_id: str) ->
     binding_error = str(state.get("last_error") or "")
     if conversation_url and not project_url:
         binding_error = "chatgpt_conversation_outside_required_project"
-    return {
+    result = {
         "has_bound_conversation": bool(conversation_url and project_url),
         "has_project": bool(project_url),
         "project_url": project_url,
@@ -166,6 +170,17 @@ def get_web_model_chatgpt_conversation_state(*, group_id: str, actor_id: str) ->
         "target_saved_at": str(state.get("target_saved_at") or ""),
         "last_error": binding_error,
     }
+    if inspect_page:
+        live = chatgpt_browser_session_status(group_id, actor_id)
+        rate_limited = bool(live.get("rate_limited"))
+        result.update(
+            {
+                "browser_ready": bool(live.get("ready")) and not rate_limited,
+                "rate_limited": rate_limited,
+                "rate_limit_reason": str(live.get("rate_limit_reason") or ""),
+            }
+        )
+    return result
 
 
 def prepare_web_model_chatgpt_new_conversation(
@@ -182,7 +197,11 @@ def prepare_web_model_chatgpt_new_conversation(
         or _project_url_from_tab(state.get("pending_new_chat_url"))
         or _project_url_from_tab(state.get("last_tab_url"))
     )
-    if requested_project and existing_project and requested_project != existing_project:
+    if (
+        requested_project
+        and existing_project
+        and not _conversation_belongs_to_project(requested_project, existing_project)
+    ):
         raise RuntimeError("chatgpt_project_mismatch")
     target_project = requested_project or existing_project
     if not target_project:
@@ -231,6 +250,62 @@ def prepare_web_model_chatgpt_new_conversation(
         },
     )
     return get_web_model_chatgpt_conversation_state(group_id=group_id, actor_id=actor_id)
+
+
+def archive_web_model_chatgpt_conversation(
+    *, group_id: str, actor_id: str
+) -> dict[str, Any]:
+    """Archive the active ChatGPT conversation and arm for a fresh conversation."""
+    state = read_chatgpt_browser_state(group_id, actor_id)
+    conversation_url = str(state.get("conversation_url") or "").strip()
+    target_project = (
+        _project_url_from_tab(state.get("project_url"))
+        or _project_url_from_tab(conversation_url)
+        or _project_url_from_tab(state.get("pending_new_chat_url"))
+        or _project_url_from_tab(state.get("last_tab_url"))
+    )
+    saved_at = utc_now_iso()
+    record_chatgpt_browser_state(
+        group_id,
+        actor_id,
+        {
+            "conversation_url": "",
+            "archived_conversation_url": conversation_url,
+            "project_url": target_project,
+            "pending_new_chat_bind": True,
+            "pending_new_chat_url": target_project,
+            "pending_new_chat_bind_started_at": saved_at,
+            "pending_new_chat_submitted": False,
+            "pending_new_chat_submitted_at": "",
+            "pending_new_chat_delivery_id": "",
+            "pending_new_chat_last_turn_id": "",
+            "pending_new_chat_last_event_ids": [],
+            "pending_new_chat_last_tab_url": "",
+            "new_chat_bound_at": "",
+            "target_saved_at": saved_at,
+            "archived_at": saved_at,
+            "last_delivery_at": "",
+            "last_delivery_started_at": "",
+            "last_delivery_id": "",
+            "last_delivery_status": "",
+            "last_submission_evidence": "",
+            "last_submission_evidence_raw": {},
+            "last_send_selector": "",
+            "last_turn_id": "",
+            "last_event_ids": [],
+            "auto_reload_active": False,
+            "auto_reload_completed_at": saved_at,
+            "auto_reload_completed_reason": "conversation_archived",
+            "auto_reload_last_error": "",
+            "last_error": "",
+        },
+    )
+    return {
+        "ok": True,
+        "archived": True,
+        "archived_conversation_url": conversation_url,
+        "conversation": get_web_model_chatgpt_conversation_state(group_id=group_id, actor_id=actor_id),
+    }
 
 
 def _same_path(left: str | Path, right: str | Path) -> bool:
@@ -567,6 +642,23 @@ def _submit_prompt_via_web_model_chatgpt_browser_session_locked(
     }
 
 
+def _wait_for_chatgpt_browser_readiness(
+    group_id: str,
+    actor_id: str,
+    *,
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    deadline = time.monotonic() + max(1.0, min(float(timeout_seconds or 12.0), 15.0))
+    last: dict[str, Any] = {}
+    while True:
+        last = chatgpt_browser_session_status(group_id, actor_id)
+        if bool(last.get("ready")) or bool(last.get("rate_limited")):
+            return last
+        if time.monotonic() >= deadline:
+            return last
+        time.sleep(0.5)
+
+
 def reload_web_model_chatgpt_browser_session(
     *,
     group_id: str,
@@ -619,12 +711,97 @@ def _reload_web_model_chatgpt_browser_session_locked(
         kind = "refresh"
         payload = {}
         action = "reload"
-    _MANAGER.execute(
-        key=_session_key(group_id, actor_id),
-        kind=kind,
-        payload=payload,
-        timeout=max(5.0, float(timeout_seconds or 35.0)),
+    try:
+        _MANAGER.execute(
+            key=_session_key(group_id, actor_id),
+            kind=kind,
+            payload=payload,
+            timeout=max(5.0, float(timeout_seconds or 35.0)),
+        )
+    except Exception as exc:
+        # Playwright can close the projected page/context while a refresh is in
+        # flight. Reusing that runtime leaves the actor lane permanently
+        # non-ready (TargetClosedError). Rebuild only this projected actor
+        # session over the shared authenticated browser host and retry by
+        # reopening the durable conversation/project target.
+        try:
+            _MANAGER.close(key=_session_key(group_id, actor_id))
+        except Exception:
+            pass
+        reopened = open_web_model_chatgpt_browser_session(
+            group_id=group_id,
+            actor_id=actor_id,
+            width=1366,
+            height=900,
+        )
+        reopened_state = str((reopened or {}).get("state") or "").strip()
+        if reopened_state not in {"ready", "starting"}:
+            return {
+                "ok": False,
+                "error": "projected_session_reload_recovery_failed",
+                "detail": str(exc)[:1200],
+                "browser_surface": reopened,
+            }
+        readiness = _wait_for_chatgpt_browser_readiness(
+            group_id, actor_id, timeout_seconds=min(float(timeout_seconds or 35.0), 12.0)
+        )
+        if not bool(readiness.get("ready")) and not bool(readiness.get("rate_limited")):
+            return {
+                "ok": False,
+                "error": "browser_not_ready_after_reload_recovery",
+                "detail": str(exc)[:1200],
+                "browser_surface": reopened,
+                "readiness": readiness,
+            }
+        after = _MANAGER.info(key=_session_key(group_id, actor_id))
+        _record_projected_browser_state(group_id, actor_id, after)
+        return {
+            "ok": True,
+            "action": "reopen_after_reload_failure",
+            "recovered": True,
+            "before_url": before_url,
+            "after_url": str(after.get("url") or normalized_target or before_url),
+            "browser_surface": after,
+        }
+    readiness = _wait_for_chatgpt_browser_readiness(
+        group_id, actor_id, timeout_seconds=min(float(timeout_seconds or 35.0), 12.0)
     )
+    if not bool(readiness.get("ready")) and not bool(readiness.get("rate_limited")):
+        try:
+            _MANAGER.close(key=_session_key(group_id, actor_id))
+        except Exception:
+            pass
+        reopened = open_web_model_chatgpt_browser_session(
+            group_id=group_id,
+            actor_id=actor_id,
+            width=1366,
+            height=900,
+        )
+        reopened_state = str((reopened or {}).get("state") or "").strip()
+        if reopened_state in {"ready", "starting"}:
+            recovery_readiness = _wait_for_chatgpt_browser_readiness(
+                group_id, actor_id, timeout_seconds=min(float(timeout_seconds or 35.0), 12.0)
+            )
+            if bool(recovery_readiness.get("ready")) or bool(recovery_readiness.get("rate_limited")):
+                after = _MANAGER.info(key=_session_key(group_id, actor_id))
+                _record_projected_browser_state(group_id, actor_id, after)
+                return {
+                    "ok": True,
+                    "action": "reopen_after_not_ready",
+                    "recovered": True,
+                    "before_url": before_url,
+                    "after_url": str(after.get("url") or normalized_target or before_url),
+                    "browser_surface": after,
+                    "readiness": recovery_readiness,
+                }
+        after = _MANAGER.info(key=_session_key(group_id, actor_id))
+        _record_projected_browser_state(group_id, actor_id, after)
+        return {
+            "ok": False,
+            "error": "browser_not_ready_after_reload",
+            "browser_surface": after,
+            "readiness": readiness,
+        }
     after = _MANAGER.info(key=_session_key(group_id, actor_id))
     _record_projected_browser_state(group_id, actor_id, after)
     return {

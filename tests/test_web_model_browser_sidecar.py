@@ -90,14 +90,62 @@ class TestWebModelBrowserSidecar(unittest.TestCase):
         self.assertEqual(_project_url_from_tab(project), project)
         self.assertEqual(_project_url_from_tab(conversation), project)
         self.assertTrue(_conversation_belongs_to_project(conversation, project))
+        stable_project = (
+            "https://chatgpt.com/g/"
+            "g-p-6a8f0083ff308191b6d737d574285d5c/project"
+        )
+        slugged_conversation = (
+            "https://chatgpt.com/g/"
+            "g-p-6a8f0083ff308191b6d737d574285d5c-new-mcp-dev/c/abc123"
+        )
+        self.assertTrue(
+            _conversation_belongs_to_project(slugged_conversation, stable_project)
+        )
         self.assertFalse(
             _conversation_belongs_to_project(
                 "https://chatgpt.com/g/g-p-other/c/abc123", project
             )
         )
+        self.assertFalse(
+            _conversation_belongs_to_project(
+                "https://chatgpt.com/g/"
+                "g-p-6a7102c1883c819197696512adc695e4-new-criaelo/c/abc123",
+                stable_project,
+            )
+        )
         self.assertEqual(_project_url_from_tab("https://chatgpt.com/c/abc123"), "")
         self.assertEqual(_project_url_from_tab("https://chatgpt.com/"), "")
         self.assertEqual(_project_url_from_tab("https://evil.test/g/g-p-memory/project"), "")
+
+    def test_conversation_history_rate_limit_is_detected_before_composer_click(self) -> None:
+        from cccc.ports.web_model_browser_sidecar import (
+            _clear_and_type_prompt,
+            _conversation_history_rate_limit_visible,
+        )
+
+        class VisibleRateLimit:
+            first = None
+
+            def __init__(self) -> None:
+                self.first = self
+
+            def is_visible(self, *, timeout: int) -> bool:
+                self.timeout = timeout
+                return True
+
+        class Page:
+            def __init__(self) -> None:
+                self.rate_limit = VisibleRateLimit()
+
+            def locator(self, selector: str):
+                if "conversation-history-rate-limit" in selector:
+                    return self.rate_limit
+                raise AssertionError("o composer nao deve ser consultado durante rate limit")
+
+        page = Page()
+        self.assertTrue(_conversation_history_rate_limit_visible(page))
+        with self.assertRaisesRegex(RuntimeError, "history rate limit is active"):
+            _clear_and_type_prompt(page, "#prompt-textarea", "wake")
 
     def test_browser_inspection_selects_the_tab_owned_by_the_actor_lane(self) -> None:
         from cccc.ports import web_model_browser_sidecar as sidecar
@@ -142,6 +190,53 @@ class TestWebModelBrowserSidecar(unittest.TestCase):
             )
 
         self.assertIsNone(selected)
+
+    def test_browser_inspection_reports_rate_limit_without_looking_for_composer(self) -> None:
+        from cccc.ports import web_model_browser_sidecar as sidecar
+
+        class VisibleRateLimit:
+            first = None
+
+            def __init__(self) -> None:
+                self.first = self
+
+            def is_visible(self, *, timeout: int) -> bool:
+                self.timeout = timeout
+                return True
+
+        class Page:
+            url = "https://chatgpt.com/g/g-p-test/project"
+
+            def __init__(self) -> None:
+                self.rate_limit = VisibleRateLimit()
+
+            def locator(self, selector: str):
+                if "conversation-history-rate-limit" in selector:
+                    return self.rate_limit
+                raise AssertionError("a inspecao nao deve procurar o composer durante rate limit")
+
+        page = Page()
+        browser = SimpleNamespace(contexts=[SimpleNamespace(pages=[page])])
+        chromium = SimpleNamespace(connect_over_cdp=lambda *_args, **_kwargs: browser)
+
+        class PlaywrightContext:
+            def __enter__(self):
+                return SimpleNamespace(chromium=chromium)
+
+            def __exit__(self, *_args):
+                return None
+
+        with (
+            patch.object(sidecar, "ensure_sync_playwright", return_value=lambda: PlaywrightContext()),
+            patch.object(sidecar, "_visible_input_selector") as composer,
+        ):
+            inspection = sidecar._inspect_chatgpt_browser(9222)
+
+        self.assertEqual(inspection["ready"], False)
+        self.assertEqual(inspection["login_required"], False)
+        self.assertEqual(inspection["rate_limited"], True)
+        self.assertIn("conversation history rate limit", inspection["rate_limit_reason"])
+        composer.assert_not_called()
 
     def test_health_snapshot_treats_pending_bind_as_recoverable_wait(self) -> None:
         from cccc.ports.web_model_browser_sidecar import (
@@ -3181,6 +3276,158 @@ document.querySelector('[data-testid="send-button"]').addEventListener('click', 
             self.assertTrue(result.get("closed"))
             close_manager.assert_called_once_with(key="chatgpt_web:g-test:peer1")
             close_browser.assert_not_called()
+        finally:
+            cleanup()
+
+    def test_projected_chatgpt_reload_waits_until_browser_is_ready(self) -> None:
+        from cccc.daemon.actors import web_model_browser_session
+
+        _, cleanup = self._with_home()
+        try:
+            ready_surface = {
+                "active": True,
+                "state": "ready",
+                "url": "https://chatgpt.com/g/g-p-test/project",
+            }
+            with (
+                patch.object(
+                    web_model_browser_session._MANAGER,
+                    "info",
+                    side_effect=[ready_surface, ready_surface],
+                ),
+                patch.object(web_model_browser_session._MANAGER, "execute") as execute,
+                patch.object(
+                    web_model_browser_session,
+                    "chatgpt_browser_session_status",
+                    side_effect=[
+                        {"ready": False, "rate_limited": False},
+                        {"ready": True, "rate_limited": False},
+                    ],
+                ) as inspect,
+                patch.object(web_model_browser_session.time, "sleep") as sleep,
+                patch.object(web_model_browser_session, "_record_projected_browser_state"),
+            ):
+                result = web_model_browser_session.reload_web_model_chatgpt_browser_session(
+                    group_id="g-test", actor_id="peer1"
+                )
+
+            self.assertTrue(result.get("ok"))
+            self.assertEqual(result.get("action"), "reload")
+            execute.assert_called_once()
+            self.assertEqual(inspect.call_count, 2)
+            sleep.assert_called_once_with(0.5)
+        finally:
+            cleanup()
+
+    def test_projected_chatgpt_reload_reopens_when_readiness_never_returns(
+        self,
+    ) -> None:
+        from cccc.daemon.actors import web_model_browser_session
+
+        _, cleanup = self._with_home()
+        try:
+            ready_surface = {
+                "active": True,
+                "state": "ready",
+                "url": "https://chatgpt.com/g/g-p-test/project",
+            }
+            with (
+                patch.object(
+                    web_model_browser_session._MANAGER,
+                    "info",
+                    side_effect=[ready_surface, ready_surface],
+                ),
+                patch.object(web_model_browser_session._MANAGER, "execute"),
+                patch.object(web_model_browser_session._MANAGER, "close") as close_manager,
+                patch.object(
+                    web_model_browser_session,
+                    "open_web_model_chatgpt_browser_session",
+                    return_value=ready_surface,
+                ) as reopen,
+                patch.object(
+                    web_model_browser_session,
+                    "_wait_for_chatgpt_browser_readiness",
+                    side_effect=[
+                        {"ready": False, "rate_limited": False},
+                        {"ready": True, "rate_limited": False},
+                    ],
+                ) as wait_ready,
+                patch.object(web_model_browser_session, "_record_projected_browser_state"),
+            ):
+                result = web_model_browser_session.reload_web_model_chatgpt_browser_session(
+                    group_id="g-test", actor_id="peer1"
+                )
+
+            self.assertTrue(result.get("ok"))
+            self.assertTrue(result.get("recovered"))
+            self.assertEqual(result.get("action"), "reopen_after_not_ready")
+            self.assertEqual(wait_ready.call_count, 2)
+            close_manager.assert_called_once_with(key="chatgpt_web:g-test:peer1")
+            reopen.assert_called_once_with(
+                group_id="g-test", actor_id="peer1", width=1366, height=900
+            )
+        finally:
+            cleanup()
+
+    def test_projected_chatgpt_reload_reopens_actor_session_after_target_closed(
+        self,
+    ) -> None:
+        from cccc.daemon.actors import web_model_browser_session
+
+        _, cleanup = self._with_home()
+        try:
+            ready = {
+                "active": True,
+                "state": "ready",
+                "url": "https://chatgpt.com/g/g-p-test/project",
+            }
+            with (
+                patch.object(
+                    web_model_browser_session._MANAGER,
+                    "info",
+                    side_effect=[ready, ready],
+                ) as info,
+                patch.object(
+                    web_model_browser_session._MANAGER,
+                    "execute",
+                    side_effect=RuntimeError(
+                        "Page.reload: Target page, context or browser has been closed"
+                    ),
+                ) as execute,
+                patch.object(
+                    web_model_browser_session._MANAGER,
+                    "close",
+                    return_value={"closed": True},
+                ) as close_manager,
+                patch.object(
+                    web_model_browser_session,
+                    "open_web_model_chatgpt_browser_session",
+                    return_value=ready,
+                ) as reopen,
+                patch.object(
+                    web_model_browser_session,
+                    "_record_projected_browser_state",
+                ) as record_state,
+                patch.object(
+                    web_model_browser_session,
+                    "chatgpt_browser_session_status",
+                    return_value={"ready": True, "rate_limited": False},
+                ),
+            ):
+                result = web_model_browser_session.reload_web_model_chatgpt_browser_session(
+                    group_id="g-test", actor_id="peer1"
+                )
+
+            self.assertTrue(result.get("ok"))
+            self.assertTrue(result.get("recovered"))
+            self.assertEqual(result.get("action"), "reopen_after_reload_failure")
+            execute.assert_called_once()
+            close_manager.assert_called_once_with(key="chatgpt_web:g-test:peer1")
+            reopen.assert_called_once_with(
+                group_id="g-test", actor_id="peer1", width=1366, height=900
+            )
+            self.assertEqual(info.call_count, 2)
+            record_state.assert_called_once_with("g-test", "peer1", ready)
         finally:
             cleanup()
 

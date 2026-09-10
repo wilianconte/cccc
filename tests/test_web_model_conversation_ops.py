@@ -47,6 +47,33 @@ class WebModelConversationOpsTests(unittest.TestCase):
         self.assertEqual(state["has_bound_conversation"], False)
         self.assertEqual(state["pending_new_chat_bind"], True)
 
+    def test_prepare_accepts_slugged_url_for_same_stable_project(self) -> None:
+        captured: dict[str, object] = {
+            "project_url": "https://chatgpt.com/g/g-p-6a8f0083ff308191b6d737d574285d5c/project",
+        }
+
+        def record(_group_id: str, _actor_id: str, update: dict[str, object]) -> None:
+            captured.update(update)
+
+        with (
+            patch.object(web_model_browser_session, "record_chatgpt_browser_state", side_effect=record),
+            patch.object(web_model_browser_session, "read_chatgpt_browser_state", side_effect=lambda *_: captured),
+        ):
+            web_model_browser_session.prepare_web_model_chatgpt_new_conversation(
+                group_id="g_test",
+                actor_id="worker",
+                project_url=(
+                    "https://chatgpt.com/g/"
+                    "g-p-6a8f0083ff308191b6d737d574285d5c-new-mcp-dev/project"
+                ),
+            )
+
+        self.assertEqual(
+            captured["project_url"],
+            "https://chatgpt.com/g/"
+            "g-p-6a8f0083ff308191b6d737d574285d5c-new-mcp-dev/project",
+        )
+
     def test_conversation_info_returns_durable_binding_state(self) -> None:
         expected = {
             "has_bound_conversation": True,
@@ -66,6 +93,35 @@ class WebModelConversationOpsTests(unittest.TestCase):
             )
         self.assertTrue(response.ok)
         self.assertEqual(response.result["conversation"], expected)
+
+    def test_conversation_info_forwards_live_inspection(self) -> None:
+        expected = {
+            "has_bound_conversation": True,
+            "pending_new_chat_bind": False,
+            "browser_ready": False,
+            "rate_limited": True,
+            "rate_limit_reason": "ChatGPT conversation history rate limit is active",
+            "last_error": "",
+        }
+        with (
+            patch.object(web_model_browser_ops, "_validate_web_model_actor", return_value=("g_test", "worker")),
+            patch.object(
+                web_model_browser_ops.web_model_browser_session,
+                "get_web_model_chatgpt_conversation_state",
+                return_value=expected,
+            ) as inspect_state,
+        ):
+            response = web_model_browser_ops.handle_web_model_conversation_info(
+                {"group_id": "g_test", "actor_id": "worker", "inspect": True}
+            )
+
+        self.assertTrue(response.ok)
+        self.assertEqual(response.result["conversation"], expected)
+        inspect_state.assert_called_once_with(
+            group_id="g_test",
+            actor_id="worker",
+            inspect_page=True,
+        )
 
     def test_new_conversation_is_armed_by_daemon_operation(self) -> None:
         expected = {
@@ -97,6 +153,63 @@ class WebModelConversationOpsTests(unittest.TestCase):
             actor_id="worker",
             project_url="https://chatgpt.com/g/g-p-test/project",
         )
+
+    def test_browser_reload_uses_existing_locked_session_operation(self) -> None:
+        expected = {"ok": True, "action": "reload", "before_url": "https://chatgpt.com/c/old"}
+        with (
+            patch.object(web_model_browser_ops, "_validate_web_model_actor", return_value=("g_test", "worker")),
+            patch.object(
+                web_model_browser_ops.web_model_browser_session,
+                "reload_web_model_chatgpt_browser_session",
+                return_value=expected,
+            ) as reload_session,
+        ):
+            response = web_model_browser_ops.try_handle_web_model_browser_op(
+                "web_model_browser_reload",
+                {"group_id": "g_test", "actor_id": "worker"},
+            )
+
+        self.assertIsNotNone(response)
+        self.assertTrue(response.ok)
+        self.assertEqual(response.result["reload"], expected)
+        reload_session.assert_called_once_with(group_id="g_test", actor_id="worker")
+
+    def test_browser_reload_preserves_busy_delivery_error(self) -> None:
+        with (
+            patch.object(web_model_browser_ops, "_validate_web_model_actor", return_value=("g_test", "worker")),
+            patch.object(
+                web_model_browser_ops.web_model_browser_session,
+                "reload_web_model_chatgpt_browser_session",
+                return_value={"ok": False, "error": "browser_delivery_in_progress"},
+            ),
+        ):
+            response = web_model_browser_ops.try_handle_web_model_browser_op(
+                "web_model_browser_reload",
+                {"group_id": "g_test", "actor_id": "worker"},
+            )
+
+        self.assertIsNotNone(response)
+        self.assertFalse(response.ok)
+        self.assertEqual(response.error.code, "browser_delivery_in_progress")
+
+    def test_browser_reload_does_not_run_for_invalid_actor(self) -> None:
+        invalid = web_model_browser_ops._error("invalid_actor_runtime", "invalid runtime")
+        with (
+            patch.object(web_model_browser_ops, "_validate_web_model_actor", return_value=invalid),
+            patch.object(
+                web_model_browser_ops.web_model_browser_session,
+                "reload_web_model_chatgpt_browser_session",
+            ) as reload_session,
+        ):
+            response = web_model_browser_ops.try_handle_web_model_browser_op(
+                "web_model_browser_reload",
+                {"group_id": "g_test", "actor_id": "worker"},
+            )
+
+        self.assertIsNotNone(response)
+        self.assertFalse(response.ok)
+        self.assertEqual(response.error.code, "invalid_actor_runtime")
+        reload_session.assert_not_called()
 
     def test_new_conversation_refuses_root_fallback_without_project(self) -> None:
         with (

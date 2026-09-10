@@ -193,7 +193,19 @@ def _project_url_from_tab(value: Any) -> str:
 def _conversation_belongs_to_project(conversation_url: Any, project_url: Any) -> bool:
     expected = _project_url_from_tab(project_url)
     actual = _project_url_from_tab(conversation_url)
-    return bool(expected and actual and expected == actual)
+    if not expected or not actual:
+        return False
+
+    def project_identity(value: str) -> str:
+        parts = [part for part in urlsplit(value).path.split("/") if part]
+        gizmo_id = parts[1] if len(parts) >= 2 else ""
+        # ChatGPT acrescenta um slug legivel ao identificador em URLs de
+        # conversa (g-p-<32 hex>-nome), mas o /project canonico pode chegar sem
+        # esse sufixo. A identidade estavel e o prefixo hexadecimal de 32 chars.
+        matched = re.fullmatch(r"(g-p-[0-9a-f]{32})(?:-.+)?", gizmo_id, re.IGNORECASE)
+        return (matched.group(1) if matched else gizmo_id).lower()
+
+    return bool(project_identity(expected) == project_identity(actual))
 
 
 def _wait_for_conversation_url(page: Any, *, timeout_seconds: float = 15.0) -> str:
@@ -880,7 +892,24 @@ def _visible_input_selector(page: Any, *, timeout_seconds: float) -> str:
     )
 
 
+def _conversation_history_rate_limit_visible(page: Any) -> bool:
+    for selector in (
+        "#modal-conversation-history-rate-limit",
+        '[data-testid="modal-conversation-history-rate-limit"]',
+    ):
+        try:
+            if page.locator(selector).first.is_visible(timeout=250):
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def _clear_and_type_prompt(page: Any, selector: str, prompt: str) -> None:
+    if _conversation_history_rate_limit_visible(page):
+        raise RuntimeError(
+            "ChatGPT conversation history rate limit is active; wait before retrying"
+        )
     locator = page.locator(selector).first
     locator.click(timeout=5000)
     try:
@@ -2055,6 +2084,18 @@ def _inspect_chatgpt_browser(
             page.bring_to_front()
         if not _normalize_chatgpt_url(str(page.url or "")):
             page.goto(CHATGPT_URL, wait_until="domcontentloaded", timeout=30000)
+        if _conversation_history_rate_limit_visible(page):
+            return {
+                "tab_url": str(page.url or ""),
+                "ready": False,
+                "login_required": False,
+                "input_selector": "",
+                "rate_limited": True,
+                "rate_limit_reason": (
+                    "ChatGPT conversation history rate limit is active; "
+                    "wait before retrying"
+                ),
+            }
         selector = ""
         ready = False
         try:
@@ -2069,6 +2110,8 @@ def _inspect_chatgpt_browser(
             "ready": ready,
             "login_required": not ready,
             "input_selector": selector,
+            "rate_limited": False,
+            "rate_limit_reason": "",
         }
 
 

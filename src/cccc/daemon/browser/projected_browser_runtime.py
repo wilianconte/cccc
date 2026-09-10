@@ -1023,7 +1023,9 @@ def launch_projected_browser_runtime(
                 page = pages[0] if pages else context.new_page()
             page.set_viewport_size({"width": int(width), "height": int(height)})
             if target_url and str(getattr(page, "url", "") or "").strip() != target_url:
-                page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+                from ...ports.web_model_browser_sidecar import _conversation_belongs_to_project
+                if not ("/project" in target_url and _conversation_belongs_to_project(getattr(page, "url", ""), target_url)):
+                    page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
             _set_page_projected_tag(page, normalized_page_tag)
             cdp_session = context.new_cdp_session(page)
             try:
@@ -1606,6 +1608,7 @@ class ProjectedBrowserSession:
         elif kind == "chatgpt_submit_prompt":
             from ...ports.web_model_browser_sidecar import (
                 CHATGPT_URL,
+                _conversation_belongs_to_project,
                 _conversation_url_from_tab,
                 _mark_page_pending_delivery,
                 _normalize_chatgpt_url,
@@ -1622,7 +1625,10 @@ class ProjectedBrowserSession:
             page = runtime.page
             current_url = _normalize_chatgpt_url(str(getattr(page, "url", "") or ""))
             if target_url and current_url != target_url:
-                page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+                if "/project" in target_url and _conversation_belongs_to_project(current_url, target_url):
+                    pass
+                else:
+                    page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
             elif not current_url:
                 page.goto(CHATGPT_URL, wait_until="domcontentloaded", timeout=30000)
             current_chatgpt_url = _normalize_chatgpt_url(str(getattr(page, "url", "") or ""))

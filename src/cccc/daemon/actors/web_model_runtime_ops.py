@@ -58,11 +58,36 @@ def _compact_event(event: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _bounded_message_batch(
+    messages: List[Dict[str, Any]], *, actor_id: str = ""
+) -> tuple[List[Dict[str, Any]], str, int]:
+    """Keep whole events in a turn instead of truncating their rendered text.
+
+    The character target is soft for a single oversized event: preserving that
+    event is safer than acknowledging content the model did not receive. Any
+    remaining events stay unread and are delivered by the next turn.
+    """
+
+    selected: List[Dict[str, Any]] = []
+    rendered = ""
+    for message in messages:
+        candidate_messages = [*selected, message]
+        candidate = render_actor_event_batch_for_delivery(
+            candidate_messages, actor_id=actor_id
+        )
+        if selected and len(candidate) > _MAX_COALESCED_TEXT_CHARS:
+            break
+        selected = candidate_messages
+        rendered = candidate
+        if len(rendered) > _MAX_COALESCED_TEXT_CHARS:
+            break
+    return selected, rendered, max(0, len(messages) - len(selected))
+
+
 def _coalesced_text(messages: List[Dict[str, Any]], *, actor_id: str = "") -> str:
-    out = render_actor_event_batch_for_delivery(messages, actor_id=actor_id)
-    if len(out) <= _MAX_COALESCED_TEXT_CHARS:
-        return out
-    return out[: _MAX_COALESCED_TEXT_CHARS - 80].rstrip() + "\n\n[cccc] coalesced turn text truncated"
+    """Render an already-fixed event set without silently removing content."""
+
+    return render_actor_event_batch_for_delivery(messages, actor_id=actor_id)
 
 
 def _turn_id(*, group_id: str, actor_id: str, messages: List[Dict[str, Any]]) -> str:
@@ -260,22 +285,26 @@ def handle_web_model_runtime_wait_next_turn(args: Dict[str, Any]) -> DaemonRespo
         )
 
     compact_messages = [_compact_event(event) for event in messages]
-    latest = compact_messages[-1]
+    delivery_messages, coalesced_text, deferred_event_count = _bounded_message_batch(
+        compact_messages, actor_id=actor_id
+    )
+    latest = delivery_messages[-1]
     turn = {
-        "turn_id": _turn_id(group_id=group_id, actor_id=actor_id, messages=compact_messages),
+        "turn_id": _turn_id(group_id=group_id, actor_id=actor_id, messages=delivery_messages),
         "group_id": group_id,
         "actor_id": actor_id,
         "created_at": utc_now_iso(),
-        "event_ids": [str(item.get("id") or "") for item in compact_messages if str(item.get("id") or "")],
+        "event_ids": [str(item.get("id") or "") for item in delivery_messages if str(item.get("id") or "")],
         "latest_event_id": str(latest.get("id") or ""),
         "latest_ts": str(latest.get("ts") or ""),
-        "messages": compact_messages,
-        "coalesced_text": _coalesced_text(compact_messages, actor_id=actor_id),
+        "messages": delivery_messages,
+        "coalesced_text": coalesced_text,
         "system_prompt": render_system_prompt(group=group, actor=actor),
         "delivery": {
             "mode": "cursor_on_complete",
             "cursor_committed": False,
             "max_events": limit,
+            "deferred_event_count": deferred_event_count,
             "kind_filter": kind_filter,
             "web_model_mode": web_model_delivery_preference(group, actor_id=actor_id)["mode"],
         },

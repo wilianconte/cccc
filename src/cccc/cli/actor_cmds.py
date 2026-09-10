@@ -490,8 +490,17 @@ def cmd_runtime_web_model(args: argparse.Namespace) -> int:
         _print_json({"ok": False, "error": {"code": "missing_actor_id", "message": "missing actor_id"}})
         return 2
     action = str(getattr(args, "web_model_action", "") or "").strip()
-    op = "web_model_conversation_info" if action == "status" else "web_model_conversation_new"
+    if action == "reload":
+        op = "web_model_browser_reload"
+    elif action == "archive":
+        op = "web_model_conversation_archive"
+    elif action == "status":
+        op = "web_model_conversation_info"
+    else:
+        op = "web_model_conversation_new"
     daemon_args = {"group_id": group_id, "actor_id": actor_id}
+    if action == "status" and bool(getattr(args, "inspect", False)):
+        daemon_args["inspect"] = True
     if action == "new-chat":
         daemon_args["project_url"] = str(getattr(args, "project_url", "") or "").strip()
     resp = call_daemon({"op": op, "args": daemon_args})

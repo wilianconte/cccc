@@ -753,7 +753,7 @@ fn legacy_wmd_staged_prompt(turn: &Value) -> Result<String, ApiError> {
     let messages = turn["messages"]
         .as_array()
         .ok_or_else(|| ApiError::bad("recovered runtime turn missing messages"))?;
-    let mut output = messages
+    let output = messages
         .iter()
         .map(|event| {
             let by = event["by"].as_str().unwrap_or_default();
@@ -762,10 +762,6 @@ fn legacy_wmd_staged_prompt(turn: &Value) -> Result<String, ApiError> {
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    if output.chars().count() > 24_000 {
-        output = output.chars().take(23_920).collect();
-        output.push_str("\n\n[cccc] coalesced turn text truncated");
-    }
     Ok(output)
 }
 
@@ -963,7 +959,8 @@ mod tests {
 
     use super::{
         BOOTSTRAP_SEED_VERSION, bootstrap_seed_digest, browser_delivery_id, build_browser_prompt,
-        compatibility_image_for_delivery, deferred_retry_delay, replacement_turn_id,
+        compatibility_image_for_delivery, deferred_retry_delay, legacy_wmd_staged_prompt,
+        replacement_turn_id,
     };
 
     #[test]
@@ -1116,5 +1113,18 @@ mod tests {
         .expect("image compatibility prompt");
         assert!(prompt.contains("blank image is transport-only"));
         assert!(prompt.contains("carries no task context"));
+    }
+
+    #[test]
+    fn legacy_recovery_prompt_preserves_an_oversized_fixed_turn() {
+        let text = "z".repeat(30_000);
+        let turn = json!({
+            "actor_id":"web1",
+            "messages":[{"by":"user","data":{"text":text}}]
+        });
+
+        let prompt = legacy_wmd_staged_prompt(&turn).expect("legacy prompt");
+        assert!(prompt.contains(&"z".repeat(30_000)));
+        assert!(!prompt.contains("truncated"));
     }
 }

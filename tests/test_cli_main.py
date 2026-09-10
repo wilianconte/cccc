@@ -3,7 +3,10 @@ from __future__ import annotations
 import importlib
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
+
+from cccc.cli import actor_cmds
 
 
 class TestCliMain(unittest.TestCase):
@@ -20,6 +23,26 @@ class TestCliMain(unittest.TestCase):
         ])
         self.assertEqual(new_chat.web_model_action, "new-chat")
         self.assertEqual(new_chat.project_url, "https://chatgpt.com/g/g-p-test/project")
+        reload_page = parser.parse_args([
+            "runtime", "web-model", "reload", "--group", "g_test", "--actor", "worker",
+        ])
+        self.assertEqual(reload_page.web_model_action, "reload")
+        self.assertEqual(reload_page.group, "g_test")
+        self.assertEqual(reload_page.actor_id, "worker")
+
+    def test_runtime_web_model_reload_maps_to_browser_reload_operation(self) -> None:
+        args = SimpleNamespace(web_model_action="reload", group="g_test", actor_id="worker")
+        with (
+            patch.object(actor_cmds, "_resolve_group_id", return_value="g_test"),
+            patch.object(actor_cmds, "_print_json"),
+            patch.object(actor_cmds, "call_daemon", return_value={"ok": True, "result": {}}) as call_daemon,
+        ):
+            self.assertEqual(actor_cmds.cmd_runtime_web_model(args), 0)
+
+        call_daemon.assert_called_once_with({
+            "op": "web_model_browser_reload",
+            "args": {"group_id": "g_test", "actor_id": "worker"},
+        })
 
     def test_parser_accepts_copilot_runtime_for_primary_runtime_commands(self) -> None:
         cli_main = importlib.import_module("cccc.cli.main")

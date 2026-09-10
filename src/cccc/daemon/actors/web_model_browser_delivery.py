@@ -18,6 +18,7 @@ from ...kernel.actors import find_actor
 from ...kernel.group import load_group
 from ...kernel.inbox import iter_events_reverse, unread_messages
 from ...kernel.ledger import append_event
+from ...kernel.prompt_files import PREAMBLE_FILENAME, read_group_prompt_file
 from ...kernel.system_prompt import render_system_prompt
 from ...kernel.web_model_connectors import list_web_model_connectors
 from ...util.time import parse_utc_iso, utc_now_iso
@@ -53,6 +54,8 @@ _PROVIDER_ENV_KEYS = (
     "CCCC_WEB_MODEL_PROVIDER",
     "CCCC_WEB_MODEL_BROWSER_PROVIDER",
 )
+_PROMPT_MODE_ENV_KEYS = ("CCCC_WEB_MODEL_PROMPT_MODE",)
+_OPAQUE_PROMPT_MODES = {"opaque", "passthrough", "transport_only"}
 _BROWSER_PROVIDERS = {"chatgpt_web", "browser_web_model", "chatgpt_browser"}
 _PULL_MODES = {"", "pull", "native", "remote_mcp", "off", "disabled", "none"}
 _EXPLICIT_PULL_MODES = _PULL_MODES - {""}
@@ -147,6 +150,11 @@ def _provider_from_actor_or_connector(group_id: str, actor: Dict[str, Any]) -> s
     return ""
 
 
+def _prompt_mode(actor: Dict[str, Any]) -> str:
+    mode = _setting(actor, _PROMPT_MODE_ENV_KEYS).strip().lower()
+    return "opaque" if mode in _OPAQUE_PROMPT_MODES else "standard"
+
+
 def web_model_browser_delivery_enabled(group_id: str, actor: Dict[str, Any]) -> bool:
     if not isinstance(actor, dict):
         return False
@@ -168,6 +176,9 @@ def web_model_browser_delivery_enabled(group_id: str, actor: Dict[str, Any]) -> 
 
 
 def _build_web_model_bootstrap_seed(group: Any, actor: Dict[str, Any]) -> str:
+    if _prompt_mode(actor) == "opaque":
+        prompt_file = read_group_prompt_file(group, PREAMBLE_FILENAME)
+        return str(prompt_file.content or "").strip() if prompt_file.found else ""
     base_prompt = render_system_prompt(group=group, actor=actor).strip()
     transport_note = (
         "[CCCC] Web transport:\n"
@@ -221,17 +232,59 @@ def _browser_delivery_id(
     return f"webdelivery:{actor_id}:{digest}"
 
 
+def _bounded_browser_messages(
+    messages: List[Dict[str, Any]], *, actor_id: str, prompt_mode: str = "standard"
+) -> tuple[List[Dict[str, Any]], str, int]:
+    """Build a prompt from whole events and leave overflow unread."""
+
+    selected: List[Dict[str, Any]] = []
+    rendered = ""
+    for message in messages:
+        candidate_messages = [*selected, message]
+        candidate = _render_browser_messages(
+            candidate_messages, actor_id=actor_id, prompt_mode=prompt_mode
+        )
+        if selected and len(candidate) > _PROMPT_TEXT_LIMIT:
+            break
+        selected = candidate_messages
+        rendered = candidate
+        if len(rendered) > _PROMPT_TEXT_LIMIT:
+            break
+    return selected, rendered, max(0, len(messages) - len(selected))
+
+
+def _render_browser_messages(
+    messages: List[Dict[str, Any]], *, actor_id: str, prompt_mode: str
+) -> str:
+    if prompt_mode != "opaque":
+        return render_actor_event_batch_for_delivery(messages, actor_id=actor_id)
+    rendered: List[str] = []
+    for message in messages:
+        data = message.get("data") if isinstance(message.get("data"), dict) else {}
+        text = str(data.get("text") or data.get("message") or "").strip()
+        if not text and data:
+            text = json.dumps(data, ensure_ascii=False, sort_keys=True)
+        if text:
+            rendered.append(text)
+    return "\n\n---\n\n".join(rendered)
+
+
 def _browser_delivery_batch(group: Any, *, actor_id: str) -> Dict[str, Any]:
     messages = unread_messages(
         group, actor_id=actor_id, limit=_MAX_BROWSER_DELIVERY_EVENTS, kind_filter="all"
     )
     compact_messages = [_compact_delivery_event(event) for event in messages]
-    latest = compact_messages[-1] if compact_messages else {}
+    actor = find_actor(group, actor_id)
+    prompt_mode = _prompt_mode(actor if isinstance(actor, dict) else {})
+    delivery_messages, coalesced_text, deferred_event_count = _bounded_browser_messages(
+        compact_messages, actor_id=actor_id, prompt_mode=prompt_mode
+    )
+    latest = delivery_messages[-1] if delivery_messages else {}
     delivery_id = (
         _browser_delivery_id(
-            group_id=group.group_id, actor_id=actor_id, messages=compact_messages
+            group_id=group.group_id, actor_id=actor_id, messages=delivery_messages
         )
-        if compact_messages
+        if delivery_messages
         else ""
     )
     return {
@@ -242,20 +295,20 @@ def _browser_delivery_batch(group: Any, *, actor_id: str) -> Dict[str, Any]:
         "created_at": utc_now_iso(),
         "event_ids": [
             str(item.get("id") or "")
-            for item in compact_messages
+            for item in delivery_messages
             if str(item.get("id") or "")
         ],
         "latest_event_id": str(latest.get("id") or ""),
         "latest_ts": str(latest.get("ts") or ""),
-        "messages": compact_messages,
-        "coalesced_text": render_actor_event_batch_for_delivery(
-            compact_messages, actor_id=actor_id
-        ),
+        "messages": delivery_messages,
+        "coalesced_text": coalesced_text,
         "delivery": {
             "mode": "browser_injection_cursor_on_submit",
             "cursor_committed": False,
             "max_events": _MAX_BROWSER_DELIVERY_EVENTS,
+            "deferred_event_count": deferred_event_count,
             "kind_filter": "all",
+            "prompt_mode": prompt_mode,
             "web_model_mode": web_model_delivery_preference(group, actor_id=actor_id)[
                 "mode"
             ],
@@ -278,17 +331,20 @@ def build_web_model_browser_turn_prompt(
         if str(item or "").strip()
     ]
     coalesced_text = str(turn.get("coalesced_text") or "").strip()
-    if len(coalesced_text) > _PROMPT_TEXT_LIMIT:
-        coalesced_text = (
-            coalesced_text[: _PROMPT_TEXT_LIMIT - 80].rstrip()
-            + "\n\n[cccc] delivery text truncated"
-        )
     event_label = ",".join(event_ids) if event_ids else "-"
     setup_seed = str(bootstrap_seed_text or "").strip()
     setup_block = f"{setup_seed}\n\n" if setup_seed else ""
     reminder = str(MCP_REMINDER_LINE or "").strip()
     reminder_block = f"{reminder}\n\n" if reminder else ""
     delivery = turn.get("delivery") if isinstance(turn.get("delivery"), dict) else {}
+    prompt_mode = str(delivery.get("prompt_mode") or "standard").strip().lower()
+    if prompt_mode == "opaque":
+        compatibility_note = (
+            "A imagem vazia anexada e apenas compatibilidade tecnica e nao contem contexto da tarefa.\n"
+            if str(delivery.get("web_model_mode") or "") == "image_compat"
+            else ""
+        )
+        return f"{setup_block}{compatibility_note}{coalesced_text}".strip()
     compatibility_note = (
         f"{_COMPATIBILITY_IMAGE_NOTE}\n"
         if str(delivery.get("web_model_mode") or "") == "image_compat"
@@ -706,7 +762,7 @@ def submit_next_web_model_browser_turn(
     provider = _provider_from_actor_or_connector(group.group_id, actor) or "chatgpt_web"
     candidate_seed_text = _build_web_model_bootstrap_seed(group, actor)
     seed_digest = _bootstrap_seed_digest(candidate_seed_text)
-    bootstrap_seed = _bootstrap_seed_required(
+    bootstrap_seed = bool(candidate_seed_text) and _bootstrap_seed_required(
         group.group_id, aid, target_url=target_url, seed_digest=seed_digest
     )
     bootstrap_seed_text = candidate_seed_text if bootstrap_seed else ""

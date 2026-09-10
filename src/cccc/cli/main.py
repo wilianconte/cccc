@@ -444,6 +444,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_runtime_web_model_status.add_argument("--group", default="", help="Target group_id (default: active group)")
     p_runtime_web_model_status.add_argument("--actor", dest="actor_id", required=True, help="Target web_model actor_id")
+    p_runtime_web_model_status.add_argument(
+        "--inspect",
+        action="store_true",
+        help="Inspect live ChatGPT browser readiness without submitting anything",
+    )
     p_runtime_web_model_status.set_defaults(func=cmd_runtime_web_model)
     p_runtime_web_model_new = runtime_web_model_sub.add_parser(
         "new-chat", help="Arm the next delivery to bind a fresh project conversation"
@@ -454,6 +459,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--project-url", required=True, help="Required ChatGPT project home URL"
     )
     p_runtime_web_model_new.set_defaults(func=cmd_runtime_web_model)
+
+    p_runtime_web_model_archive = runtime_web_model_sub.add_parser(
+        "archive", help="Archive the current ChatGPT conversation and prepare for next topic"
+    )
+    p_runtime_web_model_archive.add_argument("--group", default="", help="Target group_id (default: active group)")
+    p_runtime_web_model_archive.add_argument("--actor", dest="actor_id", required=True, help="Target web_model actor_id")
+    p_runtime_web_model_archive.set_defaults(func=cmd_runtime_web_model)
+
+    p_runtime_web_model_reload = runtime_web_model_sub.add_parser(
+        "reload", help="Reload the current ChatGPT page without submitting anything"
+    )
+    p_runtime_web_model_reload.add_argument("--group", default="", help="Target group_id (default: active group)")
+    p_runtime_web_model_reload.add_argument("--actor", dest="actor_id", required=True, help="Target web_model actor_id")
+    p_runtime_web_model_reload.set_defaults(func=cmd_runtime_web_model)
 
     p_space = sub.add_parser("space", help="Manage Group Space provider-backed shared memory")
     space_sub = p_space.add_subparsers(dest="action", required=True)
