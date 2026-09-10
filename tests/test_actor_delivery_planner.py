@@ -324,3 +324,82 @@ def test_handle_send_schedules_browser_delivery_for_web_model_actor(monkeypatch,
     schedule.assert_called_once_with(group_id=group_id, actor_id="peer1", trigger_event_id=event_id, logger=ANY)
     queue_chat_message.assert_not_called()
     request_flush.assert_not_called()
+
+
+def test_idempotent_replay_rearms_unread_web_model_browser_delivery(monkeypatch, tmp_path) -> None:
+    from cccc.contracts.v1 import DaemonRequest
+    from cccc.daemon.messaging.chat_ops import handle_send
+    from cccc.daemon.server import handle_request
+
+    monkeypatch.setenv("CCCC_HOME", str(tmp_path))
+    create_resp, _ = handle_request(
+        DaemonRequest.model_validate(
+            {"op": "group_create", "args": {"title": "replay-web-model", "topic": "", "by": "user"}}
+        )
+    )
+    assert create_resp.ok
+    group_id = str((create_resp.result or {}).get("group_id") or "").strip()
+    add_resp, _ = handle_request(
+        DaemonRequest.model_validate(
+            {
+                "op": "actor_add",
+                "args": {
+                    "group_id": group_id,
+                    "actor_id": "peer1",
+                    "title": "Web Model",
+                    "runtime": "web_model",
+                    "runner": "headless",
+                    "by": "user",
+                },
+            }
+        )
+    )
+    assert add_resp.ok
+
+    kwargs = dict(
+        coerce_bool=bool,
+        normalize_attachments=lambda _group, _attachments: [],
+        effective_runner_kind=lambda runner: str(runner or "pty"),
+        auto_wake_recipients=lambda _group, _to, _by: [],
+        automation_on_resume=lambda _group: None,
+        automation_on_new_message=lambda _group: None,
+        clear_pending_system_notifies=lambda _group_id, _reasons: None,
+    )
+    payload = {
+        "group_id": group_id,
+        "by": "user",
+        "text": "deliver exactly once",
+        "to": ["peer1"],
+        "client_id": "replay-web-model-1",
+    }
+
+    with patch(
+        "cccc.daemon.messaging.chat_delivery_ops.web_model_browser_delivery_enabled",
+        return_value=False,
+    ):
+        first = handle_send(payload, **kwargs)
+    assert first.ok
+    event = (first.result or {}).get("event") or {}
+    event_id = str(event.get("id") or "")
+    assert event_id
+
+    with (
+        patch(
+            "cccc.daemon.actors.web_model_browser_delivery.web_model_browser_delivery_enabled",
+            return_value=True,
+        ),
+        patch(
+            "cccc.daemon.actors.web_model_browser_delivery.schedule_web_model_browser_delivery",
+            return_value=True,
+        ) as schedule,
+    ):
+        replay = handle_send(payload, **kwargs)
+
+    assert replay.ok
+    result = replay.result or {}
+    assert result.get("replayed") is True
+    assert result.get("event_id") == event_id
+    assert result.get("redelivery_scheduled") == 1
+    schedule.assert_called_once_with(
+        group_id=group_id, actor_id="peer1", trigger_event_id=event_id, logger=ANY
+    )

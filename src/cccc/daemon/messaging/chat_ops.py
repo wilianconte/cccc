@@ -133,6 +133,51 @@ def _tracked_send_client_id(*, group_id: str, by: str, idempotency_key: str) -> 
     return f"tracked-send:{digest}"
 
 
+def _rearm_unread_web_model_delivery(group: Any, event: Dict[str, Any]) -> int:
+    """Re-schedule browser delivery for an idempotently replayed unread event.
+
+    A daemon/browser restart may happen after the ledger append but before the
+    asynchronous web-model delivery thread starts. Retrying the same client_id
+    must stay ledger-idempotent while still repairing that lost post-commit
+    side effect. Only unread web_model browser recipients are touched; other
+    runtimes are deliberately excluded to avoid duplicate execution.
+    """
+    try:
+        from ...kernel.actors import list_actors
+        from ...kernel.inbox import cursor_covers_event
+        from ..actors.web_model_browser_delivery import (
+            schedule_web_model_browser_delivery,
+            web_model_browser_delivery_enabled,
+        )
+
+        scheduled = 0
+        for actor in list_actors(group):
+            if not isinstance(actor, dict):
+                continue
+            actor_id = str(actor.get("id") or "").strip()
+            if not actor_id or not is_message_for_actor(group, actor_id=actor_id, event=event):
+                continue
+            if cursor_covers_event(group, actor_id=actor_id, event=event):
+                continue
+            if not web_model_browser_delivery_enabled(group.group_id, actor):
+                continue
+            if schedule_web_model_browser_delivery(
+                group_id=group.group_id,
+                actor_id=actor_id,
+                trigger_event_id=str(event.get("id") or "").strip(),
+                logger=logger,
+            ):
+                scheduled += 1
+        return scheduled
+    except Exception:
+        logger.exception(
+            "[chat-delivery] failed to rearm idempotent web-model delivery group=%s event=%s",
+            str(getattr(group, "group_id", "") or ""),
+            str(event.get("id") or ""),
+        )
+        return 0
+
+
 def _tracked_send_existing_result(group: Any, *, client_id: str, by: str = "") -> Optional[Dict[str, Any]]:
     if not client_id:
         return None
@@ -348,6 +393,10 @@ def handle_send(
     if client_id:
         existing = _tracked_send_existing_result(group, client_id=client_id, by=by)
         if existing is not None:
+            event = existing.get("event") if isinstance(existing.get("event"), dict) else {}
+            redelivery_scheduled = _rearm_unread_web_model_delivery(group, event) if event else 0
+            if redelivery_scheduled:
+                existing = {**existing, "redelivery_scheduled": redelivery_scheduled}
             return diag.finish_response(DaemonResponse(ok=True, result=existing))
 
     try:
