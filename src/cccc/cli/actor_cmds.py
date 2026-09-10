@@ -492,6 +492,8 @@ def cmd_runtime_web_model(args: argparse.Namespace) -> int:
     action = str(getattr(args, "web_model_action", "") or "").strip()
     if action == "reload":
         op = "web_model_browser_reload"
+    elif action == "rotate":
+        op = "web_model_conversation_rotate"
     elif action == "archive":
         op = "web_model_conversation_archive"
     elif action == "status":
@@ -501,7 +503,7 @@ def cmd_runtime_web_model(args: argparse.Namespace) -> int:
     daemon_args = {"group_id": group_id, "actor_id": actor_id}
     if action == "status" and bool(getattr(args, "inspect", False)):
         daemon_args["inspect"] = True
-    if action == "new-chat":
+    if action in {"new-chat", "rotate"}:
         daemon_args["project_url"] = str(getattr(args, "project_url", "") or "").strip()
     resp = call_daemon({"op": op, "args": daemon_args})
     _print_json(resp)

@@ -166,6 +166,8 @@ def get_web_model_chatgpt_conversation_state(
         "project_url": project_url,
         "pending_new_chat_bind": bool(state.get("pending_new_chat_bind")),
         "pending_new_chat_bind_started_at": str(state.get("pending_new_chat_bind_started_at") or ""),
+        "rotation_pending": bool(state.get("rotation_pending")),
+        "rotation_started_at": str(state.get("rotation_started_at") or ""),
         "new_chat_bound_at": str(state.get("new_chat_bound_at") or ""),
         "target_saved_at": str(state.get("target_saved_at") or ""),
         "last_error": binding_error,
@@ -224,6 +226,9 @@ def prepare_web_model_chatgpt_new_conversation(
             "pending_new_chat_last_tab_url": "",
             "new_chat_bound_at": "",
             "target_saved_at": saved_at,
+            "rotation_pending": False,
+            "rotation_previous_conversation_url": "",
+            "rotation_started_at": "",
             "bootstrap_seed_delivered_at": "",
             "bootstrap_seed_version": "",
             "bootstrap_seed_digest": "",
@@ -245,6 +250,76 @@ def prepare_web_model_chatgpt_new_conversation(
             "auto_reload_active": False,
             "auto_reload_completed_at": saved_at,
             "auto_reload_completed_reason": "new_chat_rearmed",
+            "auto_reload_last_error": "",
+            "last_error": "",
+        },
+    )
+    return get_web_model_chatgpt_conversation_state(group_id=group_id, actor_id=actor_id)
+
+
+def prepare_web_model_chatgpt_rotation(
+    *, group_id: str, actor_id: str, project_url: str = ""
+) -> dict[str, Any]:
+    """Stage a fresh project chat while preserving the current binding as fallback."""
+    state = read_chatgpt_browser_state(group_id, actor_id)
+    conversation_url = _conversation_url_from_tab(state.get("conversation_url"))
+    if not conversation_url:
+        raise RuntimeError("chatgpt_rotation_requires_bound_conversation")
+    requested_project = _project_url_from_tab(project_url)
+    if str(project_url or "").strip() and not requested_project:
+        raise RuntimeError("chatgpt_project_url_invalid")
+    existing_project = (
+        _project_url_from_tab(state.get("project_url"))
+        or _project_url_from_tab(conversation_url)
+    )
+    if requested_project and existing_project and not _conversation_belongs_to_project(
+        requested_project, existing_project
+    ):
+        raise RuntimeError("chatgpt_project_mismatch")
+    target_project = requested_project or existing_project
+    if not target_project:
+        raise RuntimeError("chatgpt_project_required; root ChatGPT fallback is disabled")
+    if not _conversation_belongs_to_project(conversation_url, target_project):
+        raise RuntimeError("chatgpt_conversation_outside_required_project")
+    saved_at = utc_now_iso()
+    record_chatgpt_browser_state(
+        group_id,
+        actor_id,
+        {
+            # Keep the old URL durable until the new /c/... is proven. Delivery
+            # selection gives the staged new chat priority while rotation_pending.
+            "conversation_url": conversation_url,
+            "project_url": target_project,
+            "pending_new_chat_bind": True,
+            "pending_new_chat_url": target_project,
+            "pending_new_chat_bind_started_at": saved_at,
+            "pending_new_chat_submitted": False,
+            "pending_new_chat_submitted_at": "",
+            "pending_new_chat_delivery_id": "",
+            "pending_new_chat_last_turn_id": "",
+            "pending_new_chat_last_event_ids": [],
+            "pending_new_chat_last_tab_url": "",
+            "new_chat_bound_at": "",
+            "target_saved_at": saved_at,
+            "rotation_pending": True,
+            "rotation_previous_conversation_url": conversation_url,
+            "rotation_started_at": saved_at,
+            "bootstrap_seed_delivered_at": "",
+            "bootstrap_seed_version": "",
+            "bootstrap_seed_digest": "",
+            "bootstrap_seed_conversation_url": "",
+            "last_delivery_at": "",
+            "last_delivery_started_at": "",
+            "last_delivery_id": "",
+            "last_delivery_status": "",
+            "last_submission_evidence": "",
+            "last_submission_evidence_raw": {},
+            "last_send_selector": "",
+            "last_turn_id": "",
+            "last_event_ids": [],
+            "auto_reload_active": False,
+            "auto_reload_completed_at": saved_at,
+            "auto_reload_completed_reason": "rotation_staged",
             "auto_reload_last_error": "",
             "last_error": "",
         },
@@ -284,6 +359,9 @@ def archive_web_model_chatgpt_conversation(
             "new_chat_bound_at": "",
             "target_saved_at": saved_at,
             "archived_at": saved_at,
+            "rotation_pending": False,
+            "rotation_previous_conversation_url": "",
+            "rotation_started_at": "",
             "last_delivery_at": "",
             "last_delivery_started_at": "",
             "last_delivery_id": "",

@@ -1540,6 +1540,205 @@ class TestWebModelRuntimeOps(unittest.TestCase):
                 os.environ["CCCC_WEB_MODEL_DELIVERY_MODE"] = old_mode
             cleanup()
 
+    def test_browser_delivery_rotation_promotes_new_chat_then_archives_fallback(self) -> None:
+        from cccc.daemon.actors.web_model_browser_delivery import submit_next_web_model_browser_turn
+        from cccc.daemon.actors.web_model_browser_session import prepare_web_model_chatgpt_rotation
+        from cccc.kernel.ledger import append_event
+        from cccc.ports.web_model_browser_sidecar import read_chatgpt_browser_state, record_chatgpt_browser_state
+
+        _, cleanup = self._with_home()
+        old_mode = os.environ.get("CCCC_WEB_MODEL_DELIVERY_MODE")
+        old_url = "https://chatgpt.com/g/g-p-test/c/old-chat"
+        new_url = "https://chatgpt.com/g/g-p-test/c/new-chat"
+        project_url = "https://chatgpt.com/g/g-p-test/project"
+        try:
+            group = self._create_group_with_actor()
+            record_chatgpt_browser_state(group.group_id, "peer1", {
+                "conversation_url": old_url,
+                "project_url": project_url,
+            })
+            prepare_web_model_chatgpt_rotation(
+                group_id=group.group_id, actor_id="peer1", project_url=project_url
+            )
+            event = append_event(
+                group.ledger_path, kind="chat.message", group_id=group.group_id, scope_key="", by="user",
+                data={"text": "resume from handoff in fresh chat", "to": ["peer1"]},
+            )
+            os.environ["CCCC_WEB_MODEL_DELIVERY_MODE"] = "browser"
+            calls: list[dict] = []
+
+            def submit_via_session(**kwargs) -> dict:
+                calls.append(dict(kwargs))
+                return self._projected_submit_result(
+                    delivery_id="rotation-success", tab_url=new_url, conversation_url=new_url
+                )
+
+            with patch(
+                "cccc.daemon.actors.web_model_browser_session.submit_prompt_via_web_model_chatgpt_browser_session",
+                side_effect=submit_via_session,
+            ):
+                result = submit_next_web_model_browser_turn(group.group_id, "peer1", trigger_event_id=event["id"])
+
+            self.assertTrue(result.get("ok"), result)
+            self.assertEqual(calls[0].get("target_url"), project_url)
+            self.assertEqual(calls[0].get("auto_bind_new_chat"), True)
+            state = read_chatgpt_browser_state(group.group_id, "peer1")
+            self.assertEqual(state.get("conversation_url"), new_url)
+            self.assertEqual(state.get("archived_conversation_url"), old_url)
+            self.assertTrue(str(state.get("archived_at") or ""))
+            self.assertEqual(state.get("rotation_pending"), False)
+            self.assertEqual(state.get("rotation_previous_conversation_url"), "")
+            self.assertEqual(state.get("pending_new_chat_bind"), False)
+        finally:
+            if old_mode is None:
+                os.environ.pop("CCCC_WEB_MODEL_DELIVERY_MODE", None)
+            else:
+                os.environ["CCCC_WEB_MODEL_DELIVERY_MODE"] = old_mode
+            cleanup()
+
+    def test_browser_delivery_rotation_keeps_fallback_while_new_url_is_pending(self) -> None:
+        from cccc.daemon.actors.web_model_browser_delivery import submit_next_web_model_browser_turn
+        from cccc.daemon.actors.web_model_browser_session import prepare_web_model_chatgpt_rotation
+        from cccc.kernel.ledger import append_event
+        from cccc.ports.web_model_browser_sidecar import read_chatgpt_browser_state, record_chatgpt_browser_state
+
+        _, cleanup = self._with_home()
+        old_mode = os.environ.get("CCCC_WEB_MODEL_DELIVERY_MODE")
+        old_url = "https://chatgpt.com/g/g-p-test/c/old-chat"
+        project_url = "https://chatgpt.com/g/g-p-test/project"
+        try:
+            group = self._create_group_with_actor()
+            record_chatgpt_browser_state(group.group_id, "peer1", {
+                "conversation_url": old_url, "project_url": project_url,
+            })
+            prepare_web_model_chatgpt_rotation(
+                group_id=group.group_id, actor_id="peer1", project_url=project_url
+            )
+            event = append_event(
+                group.ledger_path, kind="chat.message", group_id=group.group_id, scope_key="", by="user",
+                data={"text": "rotation awaiting url", "to": ["peer1"]},
+            )
+            os.environ["CCCC_WEB_MODEL_DELIVERY_MODE"] = "browser"
+
+            with patch(
+                "cccc.daemon.actors.web_model_browser_session.submit_prompt_via_web_model_chatgpt_browser_session",
+                return_value=self._projected_submit_result(
+                    delivery_id="rotation-pending",
+                    tab_url=project_url, conversation_url="",
+                    pending_conversation_url=True, submitted_without_conversation_url=True,
+                ),
+            ):
+                result = submit_next_web_model_browser_turn(group.group_id, "peer1", trigger_event_id=event["id"])
+
+            self.assertTrue(result.get("ok"), result)
+            self.assertEqual(result.get("status"), "target_chat_binding_pending")
+            state = read_chatgpt_browser_state(group.group_id, "peer1")
+            self.assertEqual(state.get("conversation_url"), old_url)
+            self.assertEqual(state.get("rotation_previous_conversation_url"), old_url)
+            self.assertEqual(state.get("rotation_pending"), True)
+            self.assertEqual(state.get("pending_new_chat_bind"), True)
+            self.assertFalse(state.get("archived_conversation_url"))
+        finally:
+            if old_mode is None:
+                os.environ.pop("CCCC_WEB_MODEL_DELIVERY_MODE", None)
+            else:
+                os.environ["CCCC_WEB_MODEL_DELIVERY_MODE"] = old_mode
+            cleanup()
+
+    def test_browser_delivery_rotation_definitive_failure_keeps_fallback_and_retry_armed(self) -> None:
+        from cccc.daemon.actors.web_model_browser_delivery import submit_next_web_model_browser_turn
+        from cccc.daemon.actors.web_model_browser_session import prepare_web_model_chatgpt_rotation
+        from cccc.kernel.ledger import append_event
+        from cccc.ports.web_model_browser_sidecar import read_chatgpt_browser_state, record_chatgpt_browser_state
+
+        _, cleanup = self._with_home()
+        old_mode = os.environ.get("CCCC_WEB_MODEL_DELIVERY_MODE")
+        old_url = "https://chatgpt.com/g/g-p-test/c/old-chat"
+        project_url = "https://chatgpt.com/g/g-p-test/project"
+        try:
+            group = self._create_group_with_actor()
+            record_chatgpt_browser_state(group.group_id, "peer1", {
+                "conversation_url": old_url, "project_url": project_url,
+            })
+            prepare_web_model_chatgpt_rotation(
+                group_id=group.group_id, actor_id="peer1", project_url=project_url
+            )
+            event = append_event(
+                group.ledger_path, kind="chat.message", group_id=group.group_id, scope_key="", by="user",
+                data={"text": "rotation that fails", "to": ["peer1"]},
+            )
+            os.environ["CCCC_WEB_MODEL_DELIVERY_MODE"] = "browser"
+
+            with patch(
+                "cccc.daemon.actors.web_model_browser_session.submit_prompt_via_web_model_chatgpt_browser_session",
+                side_effect=RuntimeError("non-transient creation failure"),
+            ):
+                result = submit_next_web_model_browser_turn(group.group_id, "peer1", trigger_event_id=event["id"])
+
+            self.assertFalse(result.get("ok"), result)
+            self.assertEqual(result.get("status"), "failed")
+            state = read_chatgpt_browser_state(group.group_id, "peer1")
+            self.assertEqual(state.get("conversation_url"), old_url)
+            self.assertEqual(state.get("pending_new_chat_bind"), True)
+            self.assertEqual(state.get("rotation_pending"), True)
+            self.assertEqual(state.get("rotation_previous_conversation_url"), old_url)
+            self.assertFalse(state.get("pending_new_chat_submitted"))
+            self.assertFalse(state.get("archived_conversation_url"))
+        finally:
+            if old_mode is None:
+                os.environ.pop("CCCC_WEB_MODEL_DELIVERY_MODE", None)
+            else:
+                os.environ["CCCC_WEB_MODEL_DELIVERY_MODE"] = old_mode
+            cleanup()
+
+    def test_browser_delivery_rotation_ambiguous_keeps_fallback_for_resolution(self) -> None:
+        from cccc.daemon.actors.web_model_browser_delivery import submit_next_web_model_browser_turn
+        from cccc.daemon.actors.web_model_browser_session import prepare_web_model_chatgpt_rotation
+        from cccc.kernel.ledger import append_event
+        from cccc.ports.web_model_browser_sidecar import read_chatgpt_browser_state, record_chatgpt_browser_state
+
+        _, cleanup = self._with_home()
+        old_mode = os.environ.get("CCCC_WEB_MODEL_DELIVERY_MODE")
+        old_url = "https://chatgpt.com/g/g-p-test/c/old-chat"
+        project_url = "https://chatgpt.com/g/g-p-test/project"
+        try:
+            group = self._create_group_with_actor()
+            record_chatgpt_browser_state(group.group_id, "peer1", {
+                "conversation_url": old_url, "project_url": project_url,
+            })
+            prepare_web_model_chatgpt_rotation(
+                group_id=group.group_id, actor_id="peer1", project_url=project_url
+            )
+            event = append_event(
+                group.ledger_path, kind="chat.message", group_id=group.group_id, scope_key="", by="user",
+                data={"text": "rotation with ambiguous submit", "to": ["peer1"]},
+            )
+            os.environ["CCCC_WEB_MODEL_DELIVERY_MODE"] = "browser"
+
+            with patch(
+                "cccc.daemon.actors.web_model_browser_session.submit_prompt_via_web_model_chatgpt_browser_session",
+                side_effect=RuntimeError(
+                    "ChatGPT submit action was attempted but submission could not be verified; "
+                    "submission_verification=ambiguous"
+                ),
+            ):
+                result = submit_next_web_model_browser_turn(group.group_id, "peer1", trigger_event_id=event["id"])
+
+            self.assertFalse(result.get("ok"), result)
+            self.assertEqual(result.get("status"), "ambiguous")
+            state = read_chatgpt_browser_state(group.group_id, "peer1")
+            self.assertEqual(state.get("conversation_url"), old_url)
+            self.assertEqual(state.get("rotation_pending"), True)
+            self.assertEqual(state.get("pending_new_chat_bind"), True)
+            self.assertEqual(state.get("rotation_previous_conversation_url"), old_url)
+            self.assertFalse(state.get("archived_conversation_url"))
+        finally:
+            if old_mode is None:
+                os.environ.pop("CCCC_WEB_MODEL_DELIVERY_MODE", None)
+            else:
+                os.environ["CCCC_WEB_MODEL_DELIVERY_MODE"] = old_mode
+            cleanup()
+
     def test_browser_delivery_can_auto_bind_new_chat_after_first_submit(self) -> None:
         from cccc.daemon.actors.web_model_browser_delivery import submit_next_web_model_browser_turn
         from cccc.kernel.inbox import get_cursor

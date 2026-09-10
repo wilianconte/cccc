@@ -79,6 +79,9 @@ _CANONICAL_TARGET_FIELDS = frozenset(
         "pending_new_chat_last_turn_id",
         "pending_new_chat_last_event_ids",
         "pending_new_chat_last_tab_url",
+        "rotation_pending",
+        "rotation_previous_conversation_url",
+        "rotation_started_at",
         "last_delivery_at",
         "last_delivery_started_at",
         "last_delivery_id",
@@ -371,6 +374,9 @@ def _session_patch_from_canonical_target(target: dict[str, Any]) -> dict[str, An
             "pending_new_chat_submitted_at": "",
             "new_chat_bound_at": str(target.get("bound_at") or ""),
             "target_saved_at": str(target.get("saved_at") or ""),
+            "rotation_pending": False,
+            "rotation_previous_conversation_url": "",
+            "rotation_started_at": "",
         }
     elif kind == "new_chat":
         raw_status = str(target.get("last_delivery_status") or "").strip().lower()
@@ -378,8 +384,12 @@ def _session_patch_from_canonical_target(target: dict[str, Any]) -> dict[str, An
             str(target.get("state") or "").strip().lower() == "new_chat_submitted"
             or raw_status == "pending_new_chat_bind"
         )
+        rotation_pending = bool(target.get("rotation_pending"))
+        rotation_previous = _conversation_url_from_tab(
+            target.get("rotation_previous_conversation_url")
+        )
         selection = {
-            "conversation_url": "",
+            "conversation_url": rotation_previous if rotation_pending else "",
             "pending_new_chat_bind": True,
             "pending_new_chat_url": _normalize_chatgpt_url(target.get("url"))
             or CHATGPT_URL,
@@ -388,6 +398,9 @@ def _session_patch_from_canonical_target(target: dict[str, Any]) -> dict[str, An
             "pending_new_chat_submitted_at": str(target.get("submitted_at") or ""),
             "new_chat_bound_at": "",
             "target_saved_at": str(target.get("saved_at") or ""),
+            "rotation_pending": rotation_pending,
+            "rotation_previous_conversation_url": rotation_previous,
+            "rotation_started_at": str(target.get("rotation_started_at") or ""),
         }
     else:
         selection = {
@@ -399,6 +412,9 @@ def _session_patch_from_canonical_target(target: dict[str, Any]) -> dict[str, An
             "pending_new_chat_submitted_at": "",
             "new_chat_bound_at": "",
             "target_saved_at": "",
+            "rotation_pending": False,
+            "rotation_previous_conversation_url": "",
+            "rotation_started_at": "",
         }
 
     raw_status = str(target.get("last_delivery_status") or "").strip().lower()
@@ -541,6 +557,9 @@ def reset_chatgpt_browser_actor_runtime_state(group_id: str, actor_id: str) -> N
             "pending_new_chat_last_tab_url": "",
             "new_chat_bound_at": "",
             "target_saved_at": "",
+            "rotation_pending": False,
+            "rotation_previous_conversation_url": "",
+            "rotation_started_at": "",
             "bootstrap_seed_delivered_at": "",
             "bootstrap_seed_version": "",
             "bootstrap_seed_digest": "",
@@ -2171,6 +2190,10 @@ def _chatgpt_delivery_target_snapshot(session: dict[str, Any]) -> dict[str, Any]
     conversation_url = _conversation_url_from_tab(session.get("conversation_url"))
     pending_new_chat = bool(session.get("pending_new_chat_bind"))
     pending_submitted = bool(session.get("pending_new_chat_submitted"))
+    rotation_pending = bool(session.get("rotation_pending"))
+    rotation_previous = _conversation_url_from_tab(
+        session.get("rotation_previous_conversation_url")
+    )
     pending_url = (
         _normalize_chatgpt_url(session.get("pending_new_chat_url")) or CHATGPT_URL
     )
@@ -2233,8 +2256,13 @@ def _chatgpt_delivery_target_snapshot(session: dict[str, Any]) -> dict[str, Any]
         "bootstrap_seed_conversation_url": str(
             session.get("bootstrap_seed_conversation_url") or ""
         ).strip(),
+        "rotation_pending": rotation_pending,
+        "rotation_previous_conversation_url": rotation_previous,
+        "rotation_started_at": str(session.get("rotation_started_at") or "").strip(),
     }
-    if conversation_url:
+    # During a staged rotation the old conversation remains durable as fallback,
+    # but the pending new-chat target must win for the next delivery.
+    if conversation_url and not (pending_new_chat and rotation_pending):
         return {
             "state": "bound_existing_chat",
             "kind": "existing_chat",
@@ -2728,6 +2756,16 @@ def _record_pending_new_chat_bound(
     normalized = _conversation_url_from_tab(conversation_url)
     if not normalized:
         return {"ok": False, "resolved": False, "error": "invalid_conversation_url"}
+    rotation_previous = _conversation_url_from_tab(
+        state.get("rotation_previous_conversation_url")
+    )
+    if bool(state.get("rotation_pending")) and normalized == rotation_previous:
+        return {
+            "ok": True,
+            "resolved": False,
+            "pending": True,
+            "error": "rotation_new_conversation_not_observed",
+        }
     project_url = _project_url_from_tab(state.get("project_url")) or _project_url_from_tab(
         state.get("pending_new_chat_url")
     )
@@ -2781,7 +2819,13 @@ def _record_pending_new_chat_bound(
         ),
         "last_delivery_at": now,
         "last_error": "",
+        "rotation_pending": False,
+        "rotation_previous_conversation_url": "",
+        "rotation_started_at": "",
     }
+    if rotation_previous:
+        update["archived_conversation_url"] = rotation_previous
+        update["archived_at"] = now
     if (
         seed_url
         and seed_url == pending_url
@@ -2845,7 +2889,7 @@ def resolve_pending_chatgpt_conversation(
     if not bool(state.get("pending_new_chat_submitted")):
         return {"ok": True, "resolved": False, "pending": True, "submitted": False}
     candidates = (
-        state.get("conversation_url"),
+        None if bool(state.get("rotation_pending")) else state.get("conversation_url"),
         state.get("pending_new_chat_last_tab_url"),
     )
     for candidate in candidates:

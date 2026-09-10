@@ -105,6 +105,22 @@ def handle_web_model_conversation_new(args: Dict[str, Any]) -> DaemonResponse:
     return DaemonResponse(ok=True, result={"group_id": gid, "actor_id": aid, "conversation": conversation})
 
 
+def handle_web_model_conversation_rotate(args: Dict[str, Any]) -> DaemonResponse:
+    checked = _validate_web_model_actor(args.get("group_id"), args.get("actor_id"))
+    if isinstance(checked, DaemonResponse):
+        return checked
+    gid, aid = checked
+    try:
+        conversation = web_model_browser_session.prepare_web_model_chatgpt_rotation(
+            group_id=gid,
+            actor_id=aid,
+            project_url=str(args.get("project_url") or ""),
+        )
+    except Exception as exc:
+        return _error("web_model_conversation_rotate_failed", str(exc))
+    return DaemonResponse(ok=True, result={"group_id": gid, "actor_id": aid, "conversation": conversation})
+
+
 def handle_web_model_conversation_archive(args: Dict[str, Any]) -> DaemonResponse:
     checked = _validate_web_model_actor(args.get("group_id"), args.get("actor_id"))
     if isinstance(checked, DaemonResponse):
@@ -159,6 +175,8 @@ def try_handle_web_model_browser_op(op: str, args: Dict[str, Any]) -> Optional[D
         return handle_web_model_conversation_info(args)
     if op == "web_model_conversation_new":
         return handle_web_model_conversation_new(args)
+    if op == "web_model_conversation_rotate":
+        return handle_web_model_conversation_rotate(args)
     if op == "web_model_conversation_archive":
         return handle_web_model_conversation_archive(args)
     if op == "web_model_browser_reload":

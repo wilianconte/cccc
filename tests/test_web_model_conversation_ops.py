@@ -74,6 +74,81 @@ class WebModelConversationOpsTests(unittest.TestCase):
             "g-p-6a8f0083ff308191b6d737d574285d5c-new-mcp-dev/project",
         )
 
+
+    def test_prepare_rotation_preserves_old_binding_until_new_chat_is_bound(self) -> None:
+        old_url = "https://chatgpt.com/g/g-p-test/c/old-chat"
+        project_url = "https://chatgpt.com/g/g-p-test/project"
+        captured: dict[str, object] = {
+            "conversation_url": old_url,
+            "project_url": project_url,
+        }
+
+        def record(_group_id: str, _actor_id: str, update: dict[str, object]) -> None:
+            captured.update(update)
+
+        with (
+            patch.object(web_model_browser_session, "record_chatgpt_browser_state", side_effect=record),
+            patch.object(web_model_browser_session, "read_chatgpt_browser_state", side_effect=lambda *_: captured),
+        ):
+            state = web_model_browser_session.prepare_web_model_chatgpt_rotation(
+                group_id="g_test",
+                actor_id="worker",
+                project_url=project_url,
+            )
+
+        self.assertEqual(captured["conversation_url"], old_url)
+        self.assertEqual(captured["rotation_previous_conversation_url"], old_url)
+        self.assertEqual(captured["rotation_pending"], True)
+        self.assertEqual(captured["pending_new_chat_bind"], True)
+        self.assertEqual(captured["pending_new_chat_url"], project_url)
+        self.assertTrue(captured["rotation_started_at"])
+        self.assertEqual(state["has_bound_conversation"], True)
+        self.assertEqual(state["pending_new_chat_bind"], True)
+        self.assertEqual(state["rotation_pending"], True)
+
+    def test_rotation_requires_existing_bound_conversation(self) -> None:
+        with patch.object(web_model_browser_session, "read_chatgpt_browser_state", return_value={
+            "project_url": "https://chatgpt.com/g/g-p-test/project"
+        }):
+            with self.assertRaisesRegex(RuntimeError, "chatgpt_rotation_requires_bound_conversation"):
+                web_model_browser_session.prepare_web_model_chatgpt_rotation(
+                    group_id="g_test",
+                    actor_id="worker",
+                    project_url="https://chatgpt.com/g/g-p-test/project",
+                )
+
+    def test_rotation_is_staged_by_daemon_operation(self) -> None:
+        expected = {
+            "has_bound_conversation": True,
+            "pending_new_chat_bind": True,
+            "rotation_pending": True,
+            "last_error": "",
+        }
+        with (
+            patch.object(web_model_browser_ops, "_validate_web_model_actor", return_value=("g_test", "worker")),
+            patch.object(
+                web_model_browser_ops.web_model_browser_session,
+                "prepare_web_model_chatgpt_rotation",
+                return_value=expected,
+            ) as prepare,
+        ):
+            response = web_model_browser_ops.try_handle_web_model_browser_op(
+                "web_model_conversation_rotate",
+                {
+                    "group_id": "g_test",
+                    "actor_id": "worker",
+                    "project_url": "https://chatgpt.com/g/g-p-test/project",
+                },
+            )
+        self.assertIsNotNone(response)
+        self.assertTrue(response.ok)
+        self.assertEqual(response.result["conversation"], expected)
+        prepare.assert_called_once_with(
+            group_id="g_test",
+            actor_id="worker",
+            project_url="https://chatgpt.com/g/g-p-test/project",
+        )
+
     def test_conversation_info_returns_durable_binding_state(self) -> None:
         expected = {
             "has_bound_conversation": True,

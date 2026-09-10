@@ -579,6 +579,8 @@ def _target_chat_url(group_id: str, actor_id: str, actor: Dict[str, Any]) -> str
         state = read_chatgpt_browser_state(group_id, actor_id)
     except Exception:
         state = {}
+    if bool(state.get("rotation_pending")) and bool(state.get("pending_new_chat_bind")):
+        return ""
     return str(state.get("conversation_url") or "").strip()
 
 
@@ -965,11 +967,20 @@ def submit_next_web_model_browser_turn(
                 "bootstrap_seed_conversation_url": "",
             }
         )
+        rotation_previous = (
+            _conversation_url_from_tab(
+                previous_browser_state.get("rotation_previous_conversation_url")
+            )
+            if bool(previous_browser_state.get("rotation_pending"))
+            else ""
+        )
         record_chatgpt_browser_state(
             group.group_id,
             aid,
             {
-                "conversation_url": "",
+                # A staged rotation keeps the previous binding durable until the
+                # browser exposes the new /c/... URL.
+                "conversation_url": rotation_previous,
                 "pending_new_chat_bind": True,
                 "pending_new_chat_url": target_url,
                 "pending_new_chat_submitted": True,
@@ -1096,25 +1107,36 @@ def submit_next_web_model_browser_turn(
                 seed_digest=seed_digest,
             )
         if auto_bind_new_chat and delivered_conversation_url:
-            record_chatgpt_browser_state(
-                group.group_id,
-                aid,
-                {
-                    "conversation_url": delivered_conversation_url,
-                    "pending_new_chat_bind": False,
-                    "pending_new_chat_url": "",
-                    "pending_new_chat_bind_started_at": "",
-                    "pending_new_chat_submitted": False,
-                    "pending_new_chat_submitted_at": "",
-                    "pending_new_chat_delivery_id": "",
-                    "pending_new_chat_last_turn_id": "",
-                    "pending_new_chat_last_event_ids": [],
-                    "pending_new_chat_last_tab_url": "",
-                    "new_chat_bound_at": utc_now_iso(),
-                    "target_saved_at": utc_now_iso(),
-                    "last_error": "",
-                },
+            bound_at = utc_now_iso()
+            rotation_previous = (
+                _conversation_url_from_tab(
+                    previous_browser_state.get("rotation_previous_conversation_url")
+                )
+                if bool(previous_browser_state.get("rotation_pending"))
+                else ""
             )
+            promotion = {
+                "conversation_url": delivered_conversation_url,
+                "pending_new_chat_bind": False,
+                "pending_new_chat_url": "",
+                "pending_new_chat_bind_started_at": "",
+                "pending_new_chat_submitted": False,
+                "pending_new_chat_submitted_at": "",
+                "pending_new_chat_delivery_id": "",
+                "pending_new_chat_last_turn_id": "",
+                "pending_new_chat_last_event_ids": [],
+                "pending_new_chat_last_tab_url": "",
+                "new_chat_bound_at": bound_at,
+                "target_saved_at": bound_at,
+                "rotation_pending": False,
+                "rotation_previous_conversation_url": "",
+                "rotation_started_at": "",
+                "last_error": "",
+            }
+            if rotation_previous and rotation_previous != delivered_conversation_url:
+                promotion["archived_conversation_url"] = rotation_previous
+                promotion["archived_at"] = bound_at
+            record_chatgpt_browser_state(group.group_id, aid, promotion)
         record_chatgpt_browser_state(
             group.group_id,
             aid,
@@ -1289,20 +1311,44 @@ def submit_next_web_model_browser_turn(
     commit = commit_web_model_delivered_turn(
         group, actor_id=aid, turn=turn, by="system"
     )
-    record_chatgpt_browser_state(
-        group.group_id,
-        aid,
-        {
-            "last_delivery_at": utc_now_iso(),
-            "last_turn_id": str(turn.get("turn_id") or ""),
-            "last_event_ids": list(turn.get("event_ids") or []),
-            "last_delivery_id": str(turn.get("delivery_id") or ""),
-            "last_delivery_status": "failed",
-            "last_submission_evidence": "",
-            "last_send_selector": "",
-            "last_error": error[:1200],
-        },
+    failed_at = utc_now_iso()
+    failure_state = {
+        "last_delivery_at": failed_at,
+        "last_turn_id": str(turn.get("turn_id") or ""),
+        "last_event_ids": list(turn.get("event_ids") or []),
+        "last_delivery_id": str(turn.get("delivery_id") or ""),
+        "last_delivery_status": "failed",
+        "last_submission_evidence": "",
+        "last_send_selector": "",
+        "last_error": error[:1200],
+    }
+    rotation_previous = (
+        _conversation_url_from_tab(
+            previous_browser_state.get("rotation_previous_conversation_url")
+        )
+        if bool(previous_browser_state.get("rotation_pending"))
+        else ""
     )
+    if rotation_previous:
+        # The Manager decision is already durable before browser delivery. Keep
+        # rotation armed after a failed attempt so the next transport retry still
+        # targets a fresh project chat; the old /c/... remains a safe fallback and
+        # is never selected while rotation_pending is true.
+        failure_state.update(
+            {
+                "conversation_url": rotation_previous,
+                "pending_new_chat_bind": True,
+                "pending_new_chat_submitted": False,
+                "pending_new_chat_submitted_at": "",
+                "pending_new_chat_delivery_id": "",
+                "pending_new_chat_last_turn_id": "",
+                "pending_new_chat_last_event_ids": [],
+                "pending_new_chat_last_tab_url": "",
+                "rotation_pending": True,
+                "rotation_previous_conversation_url": rotation_previous,
+            }
+        )
+    record_chatgpt_browser_state(group.group_id, aid, failure_state)
     update_headless_state(
         group.group_id,
         aid,

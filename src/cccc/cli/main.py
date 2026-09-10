@@ -460,6 +460,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_runtime_web_model_new.set_defaults(func=cmd_runtime_web_model)
 
+    p_runtime_web_model_rotate = runtime_web_model_sub.add_parser(
+        "rotate", help="Stage a fresh project conversation while preserving the current binding as fallback"
+    )
+    p_runtime_web_model_rotate.add_argument("--group", default="", help="Target group_id (default: active group)")
+    p_runtime_web_model_rotate.add_argument("--actor", dest="actor_id", required=True, help="Target web_model actor_id")
+    p_runtime_web_model_rotate.add_argument(
+        "--project-url", required=True, help="Required ChatGPT project home URL"
+    )
+    p_runtime_web_model_rotate.set_defaults(func=cmd_runtime_web_model)
+
     p_runtime_web_model_archive = runtime_web_model_sub.add_parser(
         "archive", help="Archive the current ChatGPT conversation and prepare for next topic"
     )
