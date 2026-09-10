@@ -2098,6 +2098,7 @@ def _inspect_chatgpt_browser(
                 "message": "ChatGPT sign-in is required"
                 if fallback_url
                 else "ChatGPT tab is not open",
+                "generating": False,
             }
         if bring_to_front:
             page.bring_to_front()
@@ -2114,6 +2115,7 @@ def _inspect_chatgpt_browser(
                     "ChatGPT conversation history rate limit is active; "
                     "wait before retrying"
                 ),
+                "generating": False,
             }
         selector = ""
         ready = False
@@ -2131,6 +2133,7 @@ def _inspect_chatgpt_browser(
             "input_selector": selector,
             "rate_limited": False,
             "rate_limit_reason": "",
+            "generating": _chatgpt_running_visible(page),
         }
 
 

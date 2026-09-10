@@ -429,6 +429,7 @@ class TestWebModelBrowserSidecar(unittest.TestCase):
                 "ready": True,
                 "login_required": False,
                 "tab_url": "https://chatgpt.com/c/test-chat",
+                "generating": True,
             }
             with (
                 patch(
@@ -446,6 +447,8 @@ class TestWebModelBrowserSidecar(unittest.TestCase):
             inspect_browser.assert_called_once()
             self.assertTrue(bool(inspected.get("ready")))
             self.assertTrue(bool(cached.get("ready")))
+            self.assertTrue(bool(inspected.get("generating")))
+            self.assertTrue(bool(cached.get("generating")))
             self.assertEqual(cached.get("tab_url"), "https://chatgpt.com/c/test-chat")
         finally:
             cleanup()

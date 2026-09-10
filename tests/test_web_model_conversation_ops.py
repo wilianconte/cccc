@@ -174,6 +174,7 @@ class WebModelConversationOpsTests(unittest.TestCase):
             "has_bound_conversation": True,
             "pending_new_chat_bind": False,
             "browser_ready": False,
+            "generating": False,
             "rate_limited": True,
             "rate_limit_reason": "ChatGPT conversation history rate limit is active",
             "last_error": "",

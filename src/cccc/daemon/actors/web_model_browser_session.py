@@ -180,6 +180,7 @@ def get_web_model_chatgpt_conversation_state(
                 "browser_ready": bool(live.get("ready")) and not rate_limited,
                 "rate_limited": rate_limited,
                 "rate_limit_reason": str(live.get("rate_limit_reason") or ""),
+                "generating": bool(live.get("generating")),
             }
         )
     return result
